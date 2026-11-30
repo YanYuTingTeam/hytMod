@@ -1,0 +1,5 @@
+ess.config.smoothSwordBlocking=Smooth Sword Blocking
+ess.config.smoothSwordBlocking.tooltip=On uses Acer 1.8 block-hit. Off uses the original HYTMod blocking pose.
+ess.config.groundSwing=Old-style Item-use Swing
+ess.config.groundSwing.tooltip=Swing at blocks while blocking, eating, drinking or drawing a bow.
+ess.config.smoothSneak=Smooth Sneaking Camera

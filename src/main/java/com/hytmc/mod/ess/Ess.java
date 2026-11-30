@@ -2,6 +2,7 @@ package com.hytmc.mod.ess;
 
 import com.hytmc.mod.ess.effect.DamageShower;
 import com.hytmc.mod.ess.gui.TabNpcFix;
+import com.hytmc.mod.ess.option.AnimationConfig;
 import com.hytmc.mod.ess.option.ModifyDefaultSetting;
 import com.hytmc.mod.ess.player.animation.ModifyHandActive;
 import com.hytmc.mod.ess.player.sprint.AutoSprint;
@@ -37,6 +38,7 @@ extends ModProxy {
     @Mod.EventHandler
     public void onFMLPreInit(FMLPreInitializationEvent event) {
         super.onFMLPreInit(event);
+        AnimationConfig.migrateLegacyOptions();
         this.modProxyList.forEach(iModProxy -> iModProxy.onFMLPreInit(event));
     }
 

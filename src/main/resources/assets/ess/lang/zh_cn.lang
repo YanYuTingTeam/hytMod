@@ -1,0 +1,5 @@
+ess.config.smoothSwordBlocking=丝滑防砍
+ess.config.smoothSwordBlocking.tooltip=开启使用 Acer 1.8 防砍动作。关闭使用 HYTMod 旧版格挡姿势。
+ess.config.groundSwing=使用物品时挥手
+ess.config.groundSwing.tooltip=格挡、吃喝和拉弓时，对准方块可以挥手。
+ess.config.smoothSneak=平滑蹲起镜头
