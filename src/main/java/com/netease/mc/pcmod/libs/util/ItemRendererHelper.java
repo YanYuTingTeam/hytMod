@@ -97,7 +97,7 @@ public class ItemRendererHelper {
 
     private static <T> void setPrivateValue(Class<T> clazz, T instance, Object value, String name) {
         try {
-            ObfuscationReflectionHelper.setPrivateValue(clazz, instance, (Object)value, (String)name);
+            ObfuscationReflectionHelper.setPrivateValue(clazz, instance, value, new String[]{name});
         }
         catch (Exception e) {
             Logger.error("Setting field \"" + name + "\" failed", e);
@@ -106,7 +106,7 @@ public class ItemRendererHelper {
 
     private static <T> Object getPrivateValue(Class<T> clazz, T instance, String name) {
         try {
-            return ObfuscationReflectionHelper.getPrivateValue(clazz, instance, (String)name);
+            return ObfuscationReflectionHelper.getPrivateValue(clazz, instance, new String[]{name});
         }
         catch (Exception e) {
             Logger.error("Getting field \"" + name + "\" failed", e);

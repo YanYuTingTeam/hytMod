@@ -1,10 +1,10 @@
 buildscript {
     repositories {
-        maven { url = 'https://files.minecraftforge.net/maven' }
         mavenCentral()
+        maven { url = 'https://maven.minecraftforge.net' }
     }
     dependencies {
-        classpath 'net.minecraftforge.gradle:ForgeGradle:3.0.166'
+        classpath 'net.minecraftforge.gradle:ForgeGradle:3.0.197'
     }
 }
 
@@ -12,7 +12,7 @@ apply plugin: 'net.minecraftforge.gradle'
 apply plugin: 'eclipse'
 apply plugin: 'maven-publish'
 
-version = '1.0'
+version = '1.0-bings.1'
 group = 'com.hytmc.hytmod'
 archivesBaseName = 'hytMod'
 
@@ -45,14 +45,8 @@ dependencies {
 processResources {
     inputs.property 'mod_version', project.version
     inputs.property 'mcversion', '1.12.2'
-    from(sourceSets.main.resources.srcDirs) {
-        include 'pack.mcmeta'
-        include 'mcmod.info'
+    filesMatching(['pack.mcmeta', 'mcmod.info']) {
         expand 'version': project.version, 'mcversion': '1.12.2'
-    }
-    from(sourceSets.main.resources.srcDirs) {
-        exclude 'pack.mcmeta'
-        exclude 'mcmod.info'
     }
 }
 

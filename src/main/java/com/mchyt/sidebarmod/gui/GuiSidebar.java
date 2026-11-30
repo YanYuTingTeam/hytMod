@@ -1,6 +1,7 @@
 package com.mchyt.sidebarmod.gui;
 
 import java.awt.Color;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -11,7 +12,6 @@ import net.minecraft.scoreboard.ScoreObjective;
 import net.minecraft.scoreboard.ScorePlayerTeam;
 import com.netease.mc.pcmod.libs.util.Compat;
 import net.minecraft.scoreboard.Scoreboard;
-import net.minecraft.scoreboard.Team;
 import org.lwjgl.opengl.GL11;
 
 public class GuiSidebar
@@ -58,18 +58,26 @@ extends Gui {
         }
         FontRenderer fr = Minecraft.getMinecraft().fontRenderer;
         Scoreboard scoreboard = sidebar.getScoreboard();
-        ArrayList<Score> scores = new ArrayList<Score>();
-        this.sidebarWidth = fr.getStringWidth(sidebar.getDisplayName());
+        ArrayDeque<String> names = new ArrayDeque<>(15);
         for (Score score : scoreboard.getSortedScores(sidebar)) {
             String name = score.getPlayerName();
-            if (scores.size() >= 15 || name == null || name.startsWith("#")) continue;
-            ScorePlayerTeam team = scoreboard.getPlayersTeam(name);
-            String s2 = "";
-            String str = ScorePlayerTeam.formatPlayerName((Team)team, (String)name) + "";
-            this.sidebarWidth = Math.max(this.sidebarWidth, fr.getStringWidth(str));
-            scores.add(score);
+            if (name == null || name.startsWith("#")) {
+                continue;
+            }
+            // Minecraft supplies scores lowest first. Keep the last 15 visible entries.
+            if (names.size() == 15) {
+                names.removeFirst();
+            }
+            names.addLast(name);
         }
-        this.sidebarHeight = scores.size() * fr.FONT_HEIGHT;
+        ArrayList<String> lines = new ArrayList<>(names.size());
+        this.sidebarWidth = fr.getStringWidth(sidebar.getDisplayName());
+        for (String name : names) {
+            String line = ScorePlayerTeam.formatPlayerName(scoreboard.getPlayersTeam(name), name);
+            this.sidebarWidth = Math.max(this.sidebarWidth, fr.getStringWidth(line));
+            lines.add(line);
+        }
+        this.sidebarHeight = lines.size() * fr.FONT_HEIGHT;
         this.sidebarX = res.getScaledWidth() - this.sidebarWidth - 3 + this.offsetX;
         this.sidebarY = res.getScaledHeight() / 2 + this.sidebarHeight / 3 + this.offsetY;
         int scalePointX = this.sidebarX + this.sidebarWidth;
@@ -78,16 +86,12 @@ extends Gui {
         GL11.glTranslatef((float)((float)(-scalePointX) * mscale), (float)((float)(-scalePointY) * mscale), (float)0.0f);
         GL11.glScalef((float)this.scale, (float)this.scale, (float)1.0f);
         int index = 0;
-        for (Score score2 : scores) {
-            ScorePlayerTeam team2 = scoreboard.getPlayersTeam(score2.getPlayerName());
-            String s3 = ScorePlayerTeam.formatPlayerName((Team)team2, (String)score2.getPlayerName());
-            String s4 = "";
+        for (String line : lines) {
             int scoreX = this.sidebarX + this.sidebarWidth + 1;
             int scoreY = this.sidebarY - ++index * fr.FONT_HEIGHT;
             GuiSidebar.drawRect((int)(this.sidebarX - 2), (int)scoreY, (int)scoreX, (int)(scoreY + fr.FONT_HEIGHT), (int)this.getColor(false));
-            this.drawString(s3, this.sidebarX, scoreY, 0x20FFFFFF);
-            this.drawString(s4, scoreX - fr.getStringWidth(s4), scoreY, 0x20FFFFFF);
-            if (index != scores.size()) continue;
+            this.drawString(line, this.sidebarX, scoreY, 0x20FFFFFF);
+            if (index != lines.size()) continue;
             String s5 = sidebar.getDisplayName();
             GuiSidebar.drawRect((int)(this.sidebarX - 2), (int)(scoreY - fr.FONT_HEIGHT - 1), (int)scoreX, (int)(scoreY - 1), (int)this.getColor(true));
             GuiSidebar.drawRect((int)(this.sidebarX - 2), (int)(scoreY - 1), (int)scoreX, (int)scoreY, (int)this.getColor(false));

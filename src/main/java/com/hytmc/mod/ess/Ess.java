@@ -1,8 +1,7 @@
 package com.hytmc.mod.ess;
 
 import com.hytmc.mod.ess.effect.DamageShower;
-import com.hytmc.mod.ess.gui.TabNpcFix;
-import com.hytmc.mod.ess.option.ModifyDefaultSetting;
+import com.hytmc.mod.ess.option.OptionsPreset;
 import com.hytmc.mod.ess.player.animation.ModifyHandActive;
 import com.hytmc.mod.ess.player.sprint.AutoSprint;
 import com.netease.mc.pcmod.libs.proxy.IModProxy;
@@ -23,10 +22,9 @@ extends ModProxy {
 
     public Ess() {
         this.registerModProxy(new AutoSprint());
-        this.registerModProxy(new ModifyDefaultSetting());
+        this.registerModProxy(new OptionsPreset());
         this.registerModProxy(new ModifyHandActive());
         this.registerModProxy(new DamageShower());
-        this.registerModProxy(new TabNpcFix());
     }
 
     private void registerModProxy(IModProxy modProxy) {

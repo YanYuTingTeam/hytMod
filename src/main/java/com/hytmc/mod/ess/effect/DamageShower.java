@@ -1,17 +1,18 @@
 package com.hytmc.mod.ess.effect;
 
-import com.google.common.collect.Maps;
 import com.netease.mc.pcmod.libs.log.Logger;
 import com.netease.mc.pcmod.libs.proxy.IModProxy;
 import com.netease.mc.pcmod.libs.time.TimeMaster;
 import com.netease.mc.pcmod.libs.util.MinecraftUtil;
-import io.netty.util.internal.ConcurrentSet;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.entity.Entity;
@@ -22,29 +23,24 @@ import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+import net.minecraftforge.fml.common.eventhandler.Event;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
-import org.apache.commons.lang3.tuple.Pair;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
 
 public class DamageShower
 implements IModProxy {
-    private static final float live = 1000.0f;
+    private static final long HIT_WINDOW_MS = 800L;
     private static final ResourceLocation resourceLocation = new ResourceLocation("ess", "textures/misc/attack.png");
-    Map<Integer, Pair<Boolean, Float>> map = Maps.newHashMap();
-    Map<Integer, Float> lastHealth = Maps.newHashMap();
-    Set<DamageInfo> damageInfoSet = new ConcurrentSet();
-    static final Map<Integer, Pair<Boolean, Long>> pendingCrit = new ConcurrentHashMap<Integer, Pair<Boolean, Long>>();
+    private final Map<EntityLivingBase, HealthSample> samples = new IdentityHashMap<>();
+    private final Set<DamageInfo> damageInfoSet = new HashSet<>();
+    private WorldClient activeWorld;
+    private long sampleTick;
     static volatile boolean drawLogged;
     static volatile long lastDrawLogTime;
     static volatile int drawFailCount;
     static volatile boolean genLogged;
     static volatile boolean drawNonEmptyLogged;
-    static volatile boolean baselineLogged;
-    static volatile boolean diffLogged;
-    static volatile boolean genericErrLogged;
-    static volatile int livingLogCount;
-    static volatile Class<?> livingEventClass;
-    static volatile java.lang.reflect.Method livingEventMethod;
-    static volatile java.lang.reflect.Field livingEventField;
     static volatile Class<?> attackEventClass;
     static volatile java.lang.reflect.Method attackEventMethod;
     static volatile java.lang.reflect.Field attackEventField;
@@ -59,6 +55,7 @@ implements IModProxy {
             Logger.info("dmg init crit={} render={} proj={} -> {}", critExists, renderAvail, projExists, useCrit ? "CriticalHitBridge" : "GenericEventProxy");
         } catch (Throwable ignored) {
         }
+        MinecraftForge.EVENT_BUS.register(this);
         if (useCrit) {
             CriticalHitBridge.register(this);
         } else {
@@ -66,186 +63,103 @@ implements IModProxy {
         }
     }
 
-    public void onArrowHit(Object event) {
-        try {
-            java.lang.reflect.Method rayMethod = event.getClass().getMethod("getRayTraceResult");
-            Object ray = rayMethod.invoke(event);
-            Entity entityHit = (Entity)ray.getClass().getField("entityHit").get(ray);
-            if (entityHit == null || !(entityHit instanceof EntityLivingBase)) {
-                return;
-            }
-            Object arrow = event.getClass().getMethod("getArrow").invoke(event);
-            boolean crit = (Boolean)arrow.getClass().getMethod("getIsCritical").invoke(arrow);
-            this.map.put(entityHit.getEntityId(), Pair.of(crit, Float.valueOf(((EntityLivingBase)entityHit).getHealth())));
-        } catch (Exception ex) {
-            if (ex instanceof RuntimeException) {
-                throw (RuntimeException)ex;
-            }
+    private static final class HealthSample {
+        float health;
+        long criticalUntil;
+        long lastSeenTick;
+
+        HealthSample(float health) {
+            this.health = health;
         }
     }
 
-    public void onCriticalHit(Object event) {
-        try {
-            Entity target = (Entity)event.getClass().getMethod("getTarget").invoke(event);
-            if (target instanceof EntityLivingBase) {
-                EntityLivingBase entityLivingBase = (EntityLivingBase)target;
-                boolean crit = (Boolean)event.getClass().getMethod("isVanillaCritical").invoke(event);
-                this.map.put(target.getEntityId(), Pair.of(crit, Float.valueOf(entityLivingBase.getHealth())));
-            }
-        } catch (Exception ex) {
-            if (ex instanceof RuntimeException) {
-                throw (RuntimeException)ex;
-            }
+    private WorldClient currentWorld() {
+        WorldClient world = MinecraftUtil.getMinecraft().world;
+        if (world != this.activeWorld) {
+            this.samples.clear();
+            this.damageInfoSet.clear();
+            this.activeWorld = world;
         }
+        return world;
     }
 
-    public void onGenericLivingUpdate(Object event) {
-        EntityLivingBase entity = DamageShower.getLivingEntity(event);
-        if (entity == null) {
+    private void recordHit(Entity target, boolean critical) {
+        // Integrated servers post attack events on the same bus as the client.
+        if (!(target instanceof EntityLivingBase) || !target.world.isRemote || target.world != currentWorld()) {
             return;
         }
-        int entityId = entity.getEntityId();
-        if (!entity.isEntityAlive()) {
-            this.lastHealth.remove(entityId);
-            return;
-        }
-        float health = entity.getHealth();
-        Float oldHealth = this.lastHealth.get(entityId);
-        if (oldHealth == null) {
-            this.lastHealth.put(entityId, health);
-            if (!DamageShower.baselineLogged) {
-                DamageShower.baselineLogged = true;
-                try {
-                    Logger.info("dmg baseline id={} hp={}", entityId, health);
-                } catch (Throwable ignored) {
-                }
-            }
-            return;
-        }
-        float diff = oldHealth.floatValue() - health;
-        this.lastHealth.put(entityId, health);
-        if (diff <= 0.001f) {
-            return;
-        }
-        if (!DamageShower.diffLogged) {
-            DamageShower.diffLogged = true;
-            try {
-                Logger.info("dmg diff id={} old={} new={}", entityId, oldHealth, health);
-            } catch (Throwable ignored) {
-            }
-        }
-        boolean crit = false;
-        Pair<Boolean, Float> known = this.map.remove(entityId);
-        if (known != null && known.getKey() != null) {
-            crit = known.getKey().booleanValue();
-        }
-        Pair<Boolean, Long> pending = DamageShower.pendingCrit.remove(entityId);
-        if (pending != null) {
-            if (pending.getKey() != null && pending.getRight() != null && TimeMaster.time() - pending.getRight() < 800L) {
-                crit = pending.getKey().booleanValue();
-            }
-        } else if (!crit) {
-            EntityPlayer local = MinecraftUtil.getPlayer();
-            if (local != null && entity != local && DamageShower.isCritReady(local) && DamageShower.lookAtEntity(local, entity)) {
-                crit = true;
-            }
-        }
-        int subtract = (int)Math.ceil(diff);
-        if (subtract <= 0) {
-            subtract = 1;
-        }
-        float displayPosX = (float)entity.posX;
-        float displayPosY = (float)(entity.posY + (double)(entity.height * 0.8f));
-        float displayPosZ = (float)entity.posZ;
-        ThreadLocalRandom current = ThreadLocalRandom.current();
-        displayPosX = (float)DamageShower.lerp((double)displayPosX - 0.5, (double)displayPosX + 0.5, current.nextDouble());
-        float finaldisplayPosZ = (float)DamageShower.lerp((double)displayPosZ - 0.75, (double)displayPosZ + 0.75, current.nextDouble());
-        DamageInfo damageInfo = new DamageInfo(subtract, crit, displayPosX, (double)displayPosY + 0.25, displayPosZ, displayPosX, displayPosY + 2.0f, finaldisplayPosZ);
-        this.damageInfoSet.add(damageInfo);
-        DamageShower.logGen(entityId, subtract);
+        EntityLivingBase living = (EntityLivingBase)target;
+        long now = TimeMaster.time();
+        HealthSample sample = this.sampleHealth(living, now);
+        sample.criticalUntil = critical ? now + HIT_WINDOW_MS : 0L;
     }
 
-    public void onLivingUpdate(Object event) {
-        Pair<Boolean, Float> booleanFloatPair;
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
+        WorldClient world = currentWorld();
+        if (world == null) {
+            return;
+        }
+        long now = TimeMaster.time();
+        ++this.sampleTick;
         this.damageInfoSet.removeIf(DamageInfo::cleanable);
-        EntityLivingBase entity;
-        try {
-            entity = (EntityLivingBase)event.getClass().getMethod("getEntityLiving").invoke(event);
-        } catch (Exception ex) {
-            if (ex instanceof RuntimeException) {
-                throw (RuntimeException)ex;
+        for (Entity entity : world.loadedEntityList) {
+            if (entity instanceof EntityLivingBase) {
+                sampleHealth((EntityLivingBase)entity, now).lastSeenTick = this.sampleTick;
             }
-            return;
         }
-        if (entity == null) {
-            return;
+
+        Iterator<Map.Entry<EntityLivingBase, HealthSample>> tracked = this.samples.entrySet().iterator();
+        while (tracked.hasNext()) {
+            Map.Entry<EntityLivingBase, HealthSample> entry = tracked.next();
+            if (entry.getValue().lastSeenTick != this.sampleTick) {
+                EntityLivingBase entity = entry.getKey();
+                // A death and its removal can both arrive between two client ticks.
+                if (entity.getHealth() <= 0.0f) {
+                    sampleHealth(entity, now);
+                }
+                tracked.remove();
+            }
         }
-        int entityId = entity.getEntityId();
-        if (!entity.isEntityAlive()) {
-            this.map.remove(entityId);
-            this.lastHealth.remove(entityId);
-            return;
+    }
+
+    private HealthSample sampleHealth(EntityLivingBase entity, long now) {
+        float health = Math.max(0.0f, entity.getHealth());
+        HealthSample sample = this.samples.get(entity);
+        if (sample == null) {
+            sample = new HealthSample(health);
+            this.samples.put(entity, sample);
+            return sample;
         }
-        float health = entity.getHealth();
-        if (!this.map.containsKey(entityId)) {
-            Float oldHealth = this.lastHealth.get(entityId);
-            if (oldHealth == null) {
-                this.lastHealth.put(entityId, health);
-                return;
-            }
-            float diff = oldHealth.floatValue() - health;
-            this.lastHealth.put(entityId, health);
-            if (diff <= 0.001f) {
-                return;
-            }
-            int subtract = (int)Math.ceil(diff);
-            if (subtract <= 0) {
-                subtract = 1;
-            }
-            int currentHealth = (int)Math.ceil(health);
-            if (subtract <= 0) {
-                subtract = currentHealth;
-            }
-            float displayPosX = (float)entity.posX;
-            float displayPosY = (float)(entity.posY + (double)(entity.height * 0.8f));
-            float displayPosZ = (float)entity.posZ;
-            if (entity.getLastAttackedEntity() != null && entity.getLastAttackedEntity() instanceof EntityPlayer) {
-                EntityLivingBase lastAttacker = entity.getLastAttackedEntity();
-                displayPosY = (float)(entity.posY + (double)(lastAttacker.height * 0.8f));
-            }
-            ThreadLocalRandom current = ThreadLocalRandom.current();
-            displayPosX = (float)DamageShower.lerp((double)displayPosX - 0.5, (double)displayPosX + 0.5, current.nextDouble());
-            float finaldisplayPosZ = (float)DamageShower.lerp((double)displayPosZ - 0.75, (double)displayPosZ + 0.75, current.nextDouble());
-            DamageInfo damageInfo = new DamageInfo(subtract, false, displayPosX, (double)displayPosY + 0.25, displayPosZ, displayPosX, displayPosY + 2.0f, finaldisplayPosZ);
-            this.damageInfoSet.add(damageInfo);
-            DamageShower.logGen(entityId, subtract);
-            return;
+        float lostHealth = sample.health - health;
+        sample.health = health;
+        if (lostHealth > 0.001f) {
+            this.showDamage(entity, (int)Math.ceil(lostHealth), now < sample.criticalUntil);
+            sample.criticalUntil = 0L;
         }
-        int currentHealth = (int)Math.ceil(entity.getHealth());
-        int subtract = currentHealth - ((Float)(booleanFloatPair = this.map.get(entityId)).getRight()).intValue();
-        if (subtract >= 0) {
-            return;
-        }
+        return sample;
+    }
+
+    private void showDamage(EntityLivingBase entity, int amount, boolean critical) {
         float displayPosX = (float)entity.posX;
-        float displayPosY = (float)(entity.posY + (double)(entity.height * 0.8f));
+        float displayPosY = (float)(entity.posY + entity.height * 0.8f);
         float displayPosZ = (float)entity.posZ;
-        if (entity.getLastAttackedEntity() != null && entity.getLastAttackedEntity() instanceof EntityPlayer) {
-            EntityLivingBase lastAttacker = entity.getLastAttackedEntity();
-            displayPosY = (float)(entity.posY + (double)(lastAttacker.height * 0.8f));
-        }
-        ThreadLocalRandom current = ThreadLocalRandom.current();
-        displayPosX = (float)DamageShower.lerp((double)displayPosX - 0.5, (double)displayPosX + 0.5, current.nextDouble());
-        float finaldisplayPosZ = (float)DamageShower.lerp((double)displayPosZ - 0.75, (double)displayPosZ + 0.75, current.nextDouble());
-        DamageInfo damageInfo = new DamageInfo(-subtract, (Boolean)booleanFloatPair.getKey(), displayPosX, (double)displayPosY + 0.25, displayPosZ, displayPosX, displayPosY + 2.0f, finaldisplayPosZ);
-        this.damageInfoSet.add(damageInfo);
-        DamageShower.logGen(entityId, -subtract);
-        entity.setLastAttackedEntity(null);
-        this.map.remove(entityId);
-        this.lastHealth.put(entityId, entity.getHealth());
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        displayPosX = (float)DamageShower.lerp(displayPosX - 0.5, displayPosX + 0.5, random.nextDouble());
+        float finalPosZ = (float)DamageShower.lerp(displayPosZ - 0.75, displayPosZ + 0.75, random.nextDouble());
+        this.damageInfoSet.add(new DamageInfo(amount, critical, displayPosX, displayPosY + 0.25, displayPosZ,
+                displayPosX, displayPosY + 2.0f, finalPosZ));
+        DamageShower.logGen(entity.getEntityId(), amount);
     }
 
     public void doDraw(float partialTicks) {
-        if (!DamageShower.drawNonEmptyLogged && !this.damageInfoSet.isEmpty()) {
+        if (currentWorld() == null || this.damageInfoSet.isEmpty() || MinecraftUtil.getPlayer() == null) {
+            return;
+        }
+        if (!DamageShower.drawNonEmptyLogged) {
             DamageShower.drawNonEmptyLogged = true;
             try {
                 Logger.info("dmg draw n={}", this.damageInfoSet.size());
@@ -301,22 +215,6 @@ implements IModProxy {
 
     static boolean isCritReady(EntityPlayer player) {
         return player.fallDistance > 0.0f && !player.onGround && !player.isInWater() && !player.isOnLadder();
-    }
-
-    static boolean lookAtEntity(EntityPlayer player, Entity entity) {
-        double dx = entity.posX - player.posX;
-        double dy = entity.posY - player.posY;
-        double dz = entity.posZ - player.posZ;
-        double distSq = dx * dx + dy * dy + dz * dz;
-        if (distSq > 16.0 || distSq < 1.0E-6) {
-            return false;
-        }
-        double yaw = Math.toRadians(player.rotationYaw);
-        double pitch = Math.toRadians(player.rotationPitch);
-        double lookX = -Math.sin(yaw) * Math.cos(pitch);
-        double lookY = -Math.sin(pitch);
-        double lookZ = Math.cos(yaw) * Math.cos(pitch);
-        return (dx * lookX + dy * lookY + dz * lookZ) / Math.sqrt(distSq) > 0.5;
     }
 
     public static void drawScaledCustomSizeModalRect(float x, float y, float u, float v, float uWidth, float vHeight, float width, float height, float tileWidth, float tileHeight) {
@@ -423,79 +321,6 @@ implements IModProxy {
         return null;
     }
 
-    static EntityLivingBase getLivingEntity(Object event) {
-        if (event == null) {
-            return null;
-        }
-        Class<?> eventClass = event.getClass();
-        if (livingEventClass == eventClass) {
-            return DamageShower.getLivingEntityCached(event);
-        }
-        try {
-            java.lang.reflect.Method method = eventClass.getMethod("getEntityLiving");
-            Object value = method.invoke(event);
-            if (value instanceof EntityLivingBase) {
-                livingEventField = null;
-                livingEventMethod = method;
-                livingEventClass = eventClass;
-                return (EntityLivingBase)value;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            java.lang.reflect.Field field = DamageShower.findField(eventClass, "entityLiving");
-            Object value = field.get(event);
-            if (value instanceof EntityLivingBase) {
-                livingEventMethod = null;
-                livingEventField = field;
-                livingEventClass = eventClass;
-                return (EntityLivingBase)value;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            java.lang.reflect.Method method = eventClass.getMethod("getEntity");
-            Object value = method.invoke(event);
-            if (value instanceof EntityLivingBase) {
-                livingEventField = null;
-                livingEventMethod = method;
-                livingEventClass = eventClass;
-                return (EntityLivingBase)value;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            java.lang.reflect.Field field = DamageShower.findField(eventClass, "entity");
-            Object value = field.get(event);
-            if (value instanceof EntityLivingBase) {
-                livingEventMethod = null;
-                livingEventField = field;
-                livingEventClass = eventClass;
-                return (EntityLivingBase)value;
-            }
-        } catch (Throwable ignored) {
-        }
-        if (!DamageShower.genericErrLogged) {
-            DamageShower.genericErrLogged = true;
-            try {
-                Logger.error("dmg getLivingEntity fail class={}", event.getClass().getName());
-            } catch (Throwable ignored) {
-            }
-        }
-        return null;
-    }
-
-    static EntityLivingBase getLivingEntityCached(Object event) {
-        try {
-            Object value = livingEventMethod != null ? livingEventMethod.invoke(event) : livingEventField.get(event);
-            if (value instanceof EntityLivingBase) {
-                return (EntityLivingBase)value;
-            }
-        } catch (Throwable ignored) {
-        }
-        return null;
-    }
-
     static java.lang.reflect.Field findField(Class<?> clazz, String name) throws NoSuchFieldException {
         for (Class<?> current = clazz; current != null && current != Object.class; current = current.getSuperclass()) {
             try {
@@ -578,29 +403,11 @@ implements IModProxy {
     public class GenericEventProxy {
         @SubscribeEvent
         public void onAttack(AttackEntityEvent event) {
-            try {
-                Entity target = DamageShower.getAttackTarget(event);
-                if (target == null) {
-                    return;
-                }
+            Entity target = DamageShower.getAttackTarget(event);
+            if (target instanceof EntityLivingBase && target.world.isRemote) {
                 EntityPlayer attacker = MinecraftUtil.getPlayer();
-                DamageShower.pendingCrit.put(target.getEntityId(), Pair.of(attacker != null && DamageShower.isCritReady(attacker), TimeMaster.time()));
-            } catch (Throwable ignored) {
+                DamageShower.this.recordHit(target, attacker != null && DamageShower.isCritReady(attacker));
             }
-        }
-
-        @SubscribeEvent
-        public void onLiving(net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent event) {
-            DamageShower.this.damageInfoSet.removeIf(DamageInfo::cleanable);
-            if (DamageShower.livingLogCount < 5) {
-                ++DamageShower.livingLogCount;
-                try {
-                    EntityLivingBase living = DamageShower.getLivingEntity(event);
-                    Logger.info("dmg living #{} event={} entity={}", DamageShower.livingLogCount, event.getClass().getSimpleName(), living == null ? "null" : living.getClass().getName());
-                } catch (Throwable ignored) {
-                }
-            }
-            DamageShower.this.onGenericLivingUpdate(event);
         }
 
         @SubscribeEvent
@@ -621,12 +428,7 @@ implements IModProxy {
 
         @SubscribeEvent
         public void onArrow(net.minecraftforge.event.entity.ProjectileImpactEvent.Arrow event) {
-            this.target.onArrowHit(event);
-        }
-
-        @SubscribeEvent
-        public void onLiving(net.minecraftforge.event.entity.living.LivingEvent.LivingUpdateEvent event) {
-            this.target.onLivingUpdate(event);
+            this.target.recordHit(event.getRayTraceResult().entityHit, event.getArrow().getIsCritical());
         }
 
         @SubscribeEvent
@@ -637,9 +439,12 @@ implements IModProxy {
             }
         }
 
-        @SubscribeEvent
+        @SubscribeEvent(priority = EventPriority.LOWEST)
         public void onCrit(net.minecraftforge.event.entity.player.CriticalHitEvent event) {
-            this.target.onCriticalHit(event);
+            Event.Result result = event.getResult();
+            boolean critical = result == Event.Result.ALLOW
+                    || (result == Event.Result.DEFAULT && event.isVanillaCritical());
+            this.target.recordHit(event.getTarget(), critical);
         }
     }
 
