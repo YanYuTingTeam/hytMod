@@ -62,6 +62,18 @@ final class UiLayout {
         move(0);
     }
 
+    void readInputError(PacketBuffer in) {
+        String id = in.readString(64);
+        String text = in.readString(96);
+        if (!extended || hud || in.isReadable() || text.isEmpty()) return;
+        for (Part p : parts) {
+            if (p.input && p.id.equals(id)) {
+                p.error = text;
+                return;
+            }
+        }
+    }
+
     void readSubmissions(PacketBuffer in) {
         int count = in.readUnsignedShort();
         if (!extended || hud || count < 1 || count > parts.length * 2)
@@ -141,6 +153,7 @@ final class UiLayout {
         final String vertical;
         final Step[] steps;
         GuiTextField field;
+        String error;
         Part[] leftInputs, rightInputs;
         List<String> lines;
         boolean unicode;

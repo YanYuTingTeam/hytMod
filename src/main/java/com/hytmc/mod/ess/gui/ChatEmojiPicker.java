@@ -10,6 +10,7 @@ import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
@@ -31,6 +32,7 @@ public final class ChatEmojiPicker implements IModProxy {
     private static final Field MOUSE_Y = ReflectionHelper.findField(GuiScreenEvent.DrawScreenEvent.class, "mouseY");
     private static final Field INPUT = ReflectionHelper.findField(GuiChat.class, new String[]{"inputField", "field_146415_a"});
     private static final int CHAT_BOTTOM = 40;
+    private static final ResourceLocation ICON = new ResourceLocation("ess", "textures/emoji/intro.png");
     private static Menu menu;
     private boolean consumedPress;
 
@@ -179,30 +181,32 @@ public final class ChatEmojiPicker implements IModProxy {
             boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
             GlStateManager.disableDepth();
             try {
-                int buttonRight = left + BUTTON_WIDTH;
                 boolean highlight = open || overButton(mouseX, mouseY);
-                int accent = highlight ? 0xFFFFD56B : 0xFFE6EAF0;
-                Gui.drawRect(
-                        left,
-                        buttonY,
-                        buttonRight,
-                        buttonY + BUTTON_HEIGHT,
-                        highlight ? 0xFFAA8238 : 0xAA798290);
-                Gui.drawRect(
-                        left + 1,
-                        buttonY + 1,
-                        buttonRight - 1,
-                        buttonY + BUTTON_HEIGHT - 1,
-                        highlight ? 0xFF343238 : 0xEF171C24);
-                font.drawStringWithShadow("表情", left + 20, buttonY + 5, accent);
-                for (int i = 0; i < 3; i++) {
-                    int y = buttonY + (open ? 10 - i : 8 + i);
-                    Gui.drawRect(buttonRight - 7 - i, y, buttonRight - 6 + i, y + 1, accent);
-                }
-                if (open) drawPanel(faceAt(mouseX, mouseY));
                 GlStateManager.enableBlend();
                 GlStateManager.color(1, 1, 1, 1);
-                GlyphRenderer.drawFace(0, left + 4, buttonY + 3, 13);
+                Minecraft.getMinecraft().getTextureManager().bindTexture(ICON);
+                Gui.drawModalRectWithCustomSizedTexture(
+                        left,
+                        buttonY,
+                        0,
+                        0,
+                        BUTTON_WIDTH,
+                        BUTTON_HEIGHT,
+                        BUTTON_WIDTH,
+                        BUTTON_HEIGHT);
+                if (highlight) {
+                    GlStateManager.color(1, 1, 1, .22f);
+                    Gui.drawModalRectWithCustomSizedTexture(
+                            left,
+                            buttonY,
+                            0,
+                            0,
+                            BUTTON_WIDTH,
+                            BUTTON_HEIGHT,
+                            BUTTON_WIDTH,
+                            BUTTON_HEIGHT);
+                }
+                if (open) drawPanel(faceAt(mouseX, mouseY));
             } finally {
                 if (depth) GlStateManager.enableDepth();
                 if (!blend) GlStateManager.disableBlend();

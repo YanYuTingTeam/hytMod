@@ -2,6 +2,7 @@ package com.hytmc.mod.ess.gui;
 
 import com.hytmc.mod.ess.player.nametag.PlateTextures;
 import com.hytmc.mod.ess.text.Glyphs;
+import com.netease.mc.pcmod.libs.util.Compat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -51,8 +52,13 @@ final class UiRenderer {
                     Gui.drawModalRectWithCustomSizedTexture(
                             p.x, p.y, 0, 0, p.width, p.height, p.width, p.height);
                 }
-                if (p.field != null) p.field.drawTextBox();
-                else if (!p.text.isEmpty()) text(mc.fontRenderer, p);
+                if (p.field != null) {
+                    p.field.drawTextBox();
+                    if (p.error != null) {
+                        int x = p.x + (p.width - mc.fontRenderer.getStringWidth(p.error)) / 2;
+                        mc.fontRenderer.drawString(p.error, x, p.y - mc.fontRenderer.FONT_HEIGHT - 4, 0xFFFF3333);
+                    }
+                } else if (!p.text.isEmpty()) text(mc.fontRenderer, p);
             }
             if (tip) {
                 GlStateManager.translate(-view.left, -view.top, 0);
@@ -77,7 +83,9 @@ final class UiRenderer {
     private static List<String> wrap(FontRenderer font, UiLayout.Part p, int width, int height) {
         int limit = p.extended ? 64 : Math.min(32, (height + 2) / 11);
         List<String> lines = new ArrayList<>();
-        for (String line : Glyphs.compact(p.text).split("\n", -1)) {
+        // 1.8.9 原版字体会把全角左括号的 0x9c 字宽当成负数, 导致后续文字移出画面.
+        String text = Compat.isNewApi() ? p.text : p.text.replace('（', '(').replace('）', ')');
+        for (String line : Glyphs.compact(text).split("\n", -1)) {
             if (lines.size() >= limit) break;
             if (!p.wrap) {
                 lines.add(line);

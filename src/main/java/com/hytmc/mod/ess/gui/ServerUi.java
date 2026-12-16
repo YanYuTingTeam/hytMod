@@ -96,9 +96,11 @@ public final class ServerUi {
         long token = in.readLong();
         if (op == 81) {
             if (token == world) keys.receive(in);
-        } else if (op == 82) {
-            if (active != null && game.currentScreen == active && active.ui.token == token)
-                active.ui.readSubmissions(in);
+        } else if (op == 82 || op == 83) {
+            if (active != null && game.currentScreen == active && active.ui.token == token) {
+                if (op == 82) active.ui.readSubmissions(in);
+                else active.ui.readInputError(in);
+            }
         } else if (op == 77 && !in.isReadable()) {
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
@@ -284,6 +286,7 @@ public final class ServerUi {
                         if (prior.field != null && prior.id.equals(p.id)) {
                             p.field.setText(prior.field.getText());
                             p.field.setFocused(prior.field.isFocused());
+                            p.error = prior.error;
                         }
                     }
             }
@@ -303,7 +306,9 @@ public final class ServerUi {
             }
             for (UiLayout.Part p : ui.parts)
                 if (p.field != null && p.field.isFocused()) {
+                    String before = p.field.getText();
                     p.field.textboxKeyTyped(c, key);
+                    if (!before.equals(p.field.getText())) p.error = null;
                     return;
                 }
             if (ui.extended
