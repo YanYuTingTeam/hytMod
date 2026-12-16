@@ -1,9 +1,11 @@
 package com.hytmc.mod.ess;
 
 import com.hytmc.mod.ess.effect.DamageShower;
+import com.hytmc.mod.ess.gui.ChatEmojiPicker;
 import com.hytmc.mod.ess.gui.TabNpcFix;
 import com.hytmc.mod.ess.option.ModifyDefaultSetting;
 import com.hytmc.mod.ess.player.animation.ModifyHandActive;
+import com.hytmc.mod.ess.player.nametag.Nameplates;
 import com.hytmc.mod.ess.player.sprint.AutoSprint;
 import com.netease.mc.pcmod.libs.proxy.IModProxy;
 import com.netease.mc.pcmod.libs.proxy.ModProxy;
@@ -25,7 +27,9 @@ extends ModProxy {
         this.registerModProxy(new AutoSprint());
         this.registerModProxy(new ModifyDefaultSetting());
         this.registerModProxy(new ModifyHandActive());
+        this.registerModProxy(new Nameplates());
         this.registerModProxy(new DamageShower());
+        this.registerModProxy(new ChatEmojiPicker());
         this.registerModProxy(new TabNpcFix());
     }
 
@@ -54,4 +58,3 @@ extends ModProxy {
         this.modProxyList.forEach(iModProxy -> iModProxy.onFMLPostInit(event));
     }
 }
-

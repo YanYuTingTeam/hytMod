@@ -1,0 +1,199 @@
+package com.hytmc.mod.ess.gui;
+
+import com.hytmc.mod.ess.text.GlyphRenderer;
+import com.hytmc.mod.ess.text.Glyphs;
+import com.netease.mc.pcmod.libs.proxy.IModProxy;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.GuiChat;
+import net.minecraft.client.gui.GuiTextField;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraftforge.client.event.GuiOpenEvent;
+import net.minecraftforge.client.event.GuiScreenEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
+
+import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
+import org.lwjgl.opengl.GL11;
+
+/** Adds a picker to the existing chat without replacing its history, completion or send logic. */
+public final class ChatEmojiPicker implements IModProxy {
+    private Menu menu;
+    private boolean consumedPress;
+
+    @Override
+    public void onFMLInit(FMLInitializationEvent event) {
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    @SubscribeEvent
+    public void onOpen(GuiOpenEvent event) {
+        menu = null;
+        consumedPress = false;
+    }
+
+    @SubscribeEvent
+    public void onInit(GuiScreenEvent.InitGuiEvent.Post event) {
+        if (!(event.getGui() instanceof GuiChat)) return;
+        GuiChat chat = (GuiChat) event.getGui();
+        GuiTextField input =
+                ReflectionHelper.getPrivateValue(
+                        GuiChat.class, chat, "inputField", "field_146415_a");
+        menu = input == null ? null : new Menu(input, chat.width);
+    }
+
+    @SubscribeEvent
+    public void draw(GuiScreenEvent.DrawScreenEvent.Post event) {
+        if (menu != null && event.getGui() instanceof GuiChat && menu.input.getVisible()) {
+            menu.draw(Minecraft.getMinecraft().fontRenderer, event.getMouseX(), event.getMouseY());
+        }
+    }
+
+    @SubscribeEvent
+    public void mouse(GuiScreenEvent.MouseInputEvent.Pre event) {
+        if (menu == null || !(event.getGui() instanceof GuiChat) || !menu.input.getVisible())
+            return;
+        if (Mouse.getEventButton() != 0) return;
+        if (!Mouse.getEventButtonState()) {
+            if (consumedPress) event.setCanceled(true);
+            consumedPress = false;
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        int x = Mouse.getEventX() * event.getGui().width / mc.displayWidth;
+        int y =
+                event.getGui().height
+                        - Mouse.getEventY() * event.getGui().height / mc.displayHeight
+                        - 1;
+        // GuiChat checks clickable messages before its own buttons. Consume picker clicks first.
+        consumedPress = menu.click(x, y);
+        if (consumedPress) {
+            event.setCanceled(true);
+            if (!menu.input.isFocused()) menu.input.setFocused(true);
+        }
+    }
+
+    @SubscribeEvent
+    public void key(GuiScreenEvent.KeyboardInputEvent.Pre event) {
+        if (menu != null
+                && menu.open
+                && event.getGui() instanceof GuiChat
+                && Keyboard.getEventKeyState()
+                && Keyboard.getEventKey() == Keyboard.KEY_ESCAPE) {
+            menu.open = false;
+            event.setCanceled(true);
+        }
+    }
+
+    static final class Menu {
+        static final int BUTTON_WIDTH = 50, BUTTON_HEIGHT = 18;
+        static final int COLS = 6, CELL = 20, PAD = 4;
+        static final int ROWS = (Glyphs.FACE_COUNT + COLS - 1) / COLS;
+        final GuiTextField input;
+        final int right, buttonY, left, top;
+        boolean open;
+
+        Menu(GuiTextField input, int screenWidth) {
+            this.input = input;
+            int panelWidth = COLS * CELL + 2 * PAD;
+            left = Math.max(0, Math.min(input.x, screenWidth - 3 - panelWidth));
+            right = left + panelWidth;
+            buttonY = input.y - BUTTON_HEIGHT - 4;
+            top = buttonY - 2 - ROWS * CELL - 2 * PAD;
+        }
+
+        boolean overButton(int x, int y) {
+            return x >= left
+                    && x < left + BUTTON_WIDTH
+                    && y >= buttonY
+                    && y < buttonY + BUTTON_HEIGHT;
+        }
+
+        int faceAt(int x, int y) {
+            int dx = x - left - PAD, dy = y - top - PAD;
+            if (dx < 0 || dx >= COLS * CELL || dy < 0 || dy >= ROWS * CELL) return -1;
+            int index = dy / CELL * COLS + dx / CELL;
+            return index < Glyphs.FACE_COUNT ? index : -1;
+        }
+
+        private boolean fits(String token) {
+            int selected = Math.abs(input.getCursorPosition() - input.getSelectionEnd());
+            return input.getText().length() - selected + token.length()
+                    <= input.getMaxStringLength();
+        }
+
+        boolean click(int x, int y) {
+            if (overButton(x, y)) {
+                open = !open;
+                return true;
+            }
+            if (!open) return false;
+            if (x < left || x >= right || y < top || y >= buttonY - 2) {
+                open = false;
+                return false;
+            }
+            int index = faceAt(x, y);
+            if (index >= 0) {
+                String token = Glyphs.faceToken(index);
+                // Vanilla writeText truncates at the input limit. Only insert complete tokens.
+                if (fits(token)) input.writeText(token);
+            }
+            return true;
+        }
+
+        void draw(FontRenderer font, int mouseX, int mouseY) {
+            boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+            boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
+            GlStateManager.disableDepth();
+            try {
+                int buttonRight = left + BUTTON_WIDTH;
+                boolean highlight = open || overButton(mouseX, mouseY);
+                int accent = highlight ? 0xFFFFD56B : 0xFFE6EAF0;
+                Gui.drawRect(
+                        left,
+                        buttonY,
+                        buttonRight,
+                        buttonY + BUTTON_HEIGHT,
+                        highlight ? 0xFFAA8238 : 0xAA798290);
+                Gui.drawRect(
+                        left + 1,
+                        buttonY + 1,
+                        buttonRight - 1,
+                        buttonY + BUTTON_HEIGHT - 1,
+                        highlight ? 0xFF343238 : 0xEF171C24);
+                font.drawStringWithShadow("表情", left + 20, buttonY + 5, accent);
+                for (int i = 0; i < 3; i++) {
+                    int y = buttonY + (open ? 10 - i : 8 + i);
+                    Gui.drawRect(buttonRight - 7 - i, y, buttonRight - 6 + i, y + 1, accent);
+                }
+                if (open) drawPanel(faceAt(mouseX, mouseY));
+                GlStateManager.enableBlend();
+                GlStateManager.color(1, 1, 1, 1);
+                GlyphRenderer.drawFace(0, left + 4, buttonY + 3, 13);
+            } finally {
+                if (depth) GlStateManager.enableDepth();
+                if (!blend) GlStateManager.disableBlend();
+                GlStateManager.color(1, 1, 1, 1);
+            }
+        }
+
+        private void drawPanel(int hover) {
+            Gui.drawRect(left, top, right, buttonY - 2, 0xF5141821);
+            if (hover >= 0) {
+                int x = left + PAD + hover % COLS * CELL, y = top + PAD + hover / COLS * CELL;
+                Gui.drawRect(x, y, x + CELL, y + CELL, 0xFF504636);
+            }
+            GlStateManager.enableBlend();
+            GlStateManager.color(1, 1, 1, 1);
+            for (int i = 0; i < Glyphs.FACE_COUNT; i++) {
+                int x = left + PAD + i % COLS * CELL, y = top + PAD + i / COLS * CELL;
+                GlyphRenderer.drawFace(i, x + 3, y + 3, 14);
+            }
+        }
+    }
+}
