@@ -3,6 +3,7 @@ package com.hytmc.mod.ess.gui;
 import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.network.PacketBuffer;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -61,6 +62,34 @@ final class UiLayout {
         move(0);
     }
 
+    void readSubmissions(PacketBuffer in) {
+        int count = in.readUnsignedShort();
+        if (!extended || hud || count < 1 || count > parts.length * 2)
+            throw new IllegalArgumentException("Invalid UI submission table");
+        Part[][] table = new Part[parts.length * 2][];
+        for (int i = 0; i < count; i++) {
+            int button = in.readUnsignedByte(), mouse = in.readUnsignedByte();
+            int size = in.readUnsignedByte(), slot = button * 2 + mouse;
+            if (button >= parts.length || !parts[button].button || mouse > 1
+                    || size < 1 || size > 16 || table[slot] != null)
+                throw new IllegalArgumentException("Invalid UI submission button");
+            Part[] fields = new Part[size];
+            for (int j = 0; j < size; j++) {
+                int index = in.readUnsignedByte();
+                if (index >= parts.length || !parts[index].input
+                        || Arrays.asList(fields).contains(parts[index]))
+                    throw new IllegalArgumentException("Invalid UI submission field");
+                fields[j] = parts[index];
+            }
+            table[slot] = fields;
+        }
+        if (in.isReadable()) throw new IllegalArgumentException("Trailing UI submission data");
+        for (int i = 0; i < parts.length; i++) {
+            parts[i].leftInputs = table[i * 2];
+            parts[i].rightInputs = table[i * 2 + 1];
+        }
+    }
+
     void move(int tick) {
         ticks = tick;
         for (Part p : parts) {
@@ -112,6 +141,7 @@ final class UiLayout {
         final String vertical;
         final Step[] steps;
         GuiTextField field;
+        Part[] leftInputs, rightInputs;
         List<String> lines;
         boolean unicode;
 

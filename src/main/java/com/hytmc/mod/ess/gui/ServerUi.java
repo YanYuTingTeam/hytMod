@@ -27,6 +27,7 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Function;
 
 public final class ServerUi {
     public static final String CHANNEL = "fg:ui";
@@ -95,6 +96,9 @@ public final class ServerUi {
         long token = in.readLong();
         if (op == 81) {
             if (token == world) keys.receive(in);
+        } else if (op == 82) {
+            if (active != null && game.currentScreen == active && active.ui.token == token)
+                active.ui.readSubmissions(in);
         } else if (op == 77 && !in.isReadable()) {
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
@@ -213,7 +217,30 @@ public final class ServerUi {
 
     private void click(UiLayout ui, UiLayout.Part p, int button) {
         new GuiButton(0, 0, 0, "").playPressSound(game.getSoundHandler());
-        send(13, ui.token, p.id, button);
+        if (game.getConnection() == null) return;
+        PacketBuffer data = clickPacket(ui, p, button, part -> part.field == null ? null : part.field.getText());
+        if (data != null) send(data);
+    }
+
+    static PacketBuffer clickPacket(UiLayout ui, UiLayout.Part p, int mouse,
+                                    Function<UiLayout.Part, String> read) {
+        UiLayout.Part[] fields = mouse == 0 ? p.leftInputs : p.rightInputs;
+        if (fields == null) return packet(13, ui.token, p.id, mouse);
+        PacketBuffer data = packet(16, ui.token, p.id, mouse);
+        boolean complete = false;
+        try {
+            data.writeByte(fields.length);
+            for (UiLayout.Part field : fields) {
+                String text = read.apply(field);
+                if (text == null || text.length() > field.maxString) return null;
+                data.writeString(text);
+            }
+            if (data.readableBytes() > 25000) return null;
+            complete = true;
+            return data;
+        } finally {
+            if (!complete) data.release();
+        }
     }
 
     static PacketBuffer packet(int op, long token, String button, int mouse) {
@@ -230,11 +257,11 @@ public final class ServerUi {
     }
 
     private void send(int op, long token, String button, int mouse) {
-        if (game.getConnection() != null)
-            game.getConnection()
-                    .sendPacket(
-                            new FMLProxyPacket(packet(op, token, button, mouse), CHANNEL)
-                                    .toC17Packet());
+        if (game.getConnection() != null) send(packet(op, token, button, mouse));
+    }
+
+    private void send(PacketBuffer data) {
+        game.getConnection().sendPacket(new FMLProxyPacket(data, CHANNEL).toC17Packet());
     }
 
     private final class Screen extends GuiScreen {
