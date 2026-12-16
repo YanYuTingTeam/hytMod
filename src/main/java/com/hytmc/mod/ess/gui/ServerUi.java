@@ -6,33 +6,79 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.network.PacketBuffer;
+import net.minecraftforge.client.event.GuiOpenEvent;
+import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.network.internal.FMLProxyPacket;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
 
+import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
+import org.lwjgl.opengl.Display;
+
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.List;
 
 public final class ServerUi {
     public static final String CHANNEL = "fg:ui";
-    private static final Field TYPE = ReflectionHelper.findField(RenderGameOverlayEvent.class, "type");
-    private static final Field SIZE = ReflectionHelper.findField(RenderGameOverlayEvent.class, "resolution");
+    private static final Field TYPE =
+            ReflectionHelper.findField(RenderGameOverlayEvent.class, "type");
+    private static final Field SIZE =
+            ReflectionHelper.findField(RenderGameOverlayEvent.class, "resolution");
+    private static final Field BUTTONS =
+            ReflectionHelper.findField(GuiScreen.class, new String[] {"buttonList", "field_146292_n"});
     private final Minecraft game = Minecraft.getMinecraft();
+    private final boolean[] hudPressed = new boolean[2];
+    private final ServerKeys keys = new ServerKeys(
+            code -> code >= 1000 ? Mouse.isButtonDown(code - 1000) : Keyboard.isKeyDown(code),
+            (token, index, state) -> send(15, token, null, (index << 8) | state));
     private UiLayout hud;
     private Screen active;
     private long world;
+    private int screenW, screenH;
 
     public void hello() {
         if (world == 0) world = System.nanoTime();
+        size(true);
         send(1, world, null, 0);
+        send(14, world, null, 0);
+    }
+
+    private void size(boolean force) {
+        ScaledResolution r = new ScaledResolution(game);
+        int w = r.getScaledWidth(), h = r.getScaledHeight();
+        if (!force && screenW == w && screenH == h) return;
+        screenW = w;
+        screenH = h;
+        send(2, world, null, (w << 16) | h);
+    }
+
+    public void tick(int ticks) {
+        if (world == 0) return;
+        if (ticks % 5 == 0) size(false);
+        keys.tick(playing(), ticks);
+        if (active != null) active.ui.move(active.ui.ticks + 1);
+        if (hud == null) return;
+        hud.move(hud.ticks + 1);
+        if (hud.lifetime > 0 && hud.ticks >= hud.lifetime) {
+            send(11, hud.token, null, 0);
+            hud = null;
+        }
     }
 
     public void clear() {
         world = 0;
+        keys.clear();
+        Arrays.fill(hudPressed, false);
         hud = null;
         dismiss();
     }
@@ -47,18 +93,26 @@ public final class ServerUi {
     public void receive(int op, PacketBuffer in) {
         if (world == 0 || game.world == null || game.player == null) return;
         long token = in.readLong();
-        if (op == 77 && !in.isReadable()) {
+        if (op == 81) {
+            if (token == world) keys.receive(in);
+        } else if (op == 77 && !in.isReadable()) {
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
-        } else if (op == 76) {
-            UiLayout ui = new UiLayout(token, in);
+        } else if (op == 76 || op == 80) {
+            UiLayout ui = new UiLayout(token, in, op == 80);
             if (ui.hud) {
+                if (hud != null && hud.token == token) ui.move(hud.ticks);
+                else if (ui.extended) send(12, token, null, 0);
                 hud = ui;
+                return;
+            }
+            if (active != null && active.ui.token == token && game.currentScreen == active) {
+                active.layout(ui);
                 return;
             }
             if (game.currentScreen instanceof GuiContainer) game.player.closeScreen();
             if (game.currentScreen != null
-                    && !(game.currentScreen instanceof GuiChat)
+                    && !isChat(game.currentScreen)
                     && game.currentScreen != active) {
                 send(11, token, null, 0);
                 return;
@@ -68,8 +122,53 @@ public final class ServerUi {
             if (game.currentScreen != active) {
                 active = null;
                 send(11, token, null, 0);
-            }
+            } else if (ui.extended) send(12, token, null, 0);
         }
+    }
+
+    private boolean playing() {
+        return world != 0 && game.player != null && game.world != null && game.currentScreen == null
+                && game.inGameHasFocus && Display.isActive();
+    }
+
+    @SubscribeEvent
+    public void keyboard(InputEvent.KeyInputEvent event) {
+        if (playing() && !Keyboard.isRepeatEvent())
+            keys.input(Keyboard.getEventKey(), Keyboard.getEventKeyState());
+    }
+
+    @SubscribeEvent
+    public void mouse(InputEvent.MouseInputEvent event) {
+        int button = Mouse.getEventButton();
+        if (button >= 0 && button <= 2 && playing())
+            keys.input(1000 + button, Mouse.getEventButtonState());
+    }
+
+    private static boolean isChat(GuiScreen screen) {
+        if (screen == null) return false;
+        if (screen instanceof GuiChat) return true;
+        // VexView 的频道聊天直接继承 GuiScreen, 不依赖它的类加载.
+        String name = screen.getClass().getName();
+        return name.equals("lk.vexview.chat.CustomChatGui")
+                || name.equals("lk.vexview.mc1122.chat.CustomChatGui");
+    }
+
+    private boolean hudPointer(int x, int y) throws IllegalAccessException {
+        GuiScreen screen = game.currentScreen;
+        if (hud == null
+                || !hud.extended
+                || game.gameSettings.hideGUI
+                || game.world == null
+                || !isChat(screen)
+                || y >= screen.height - 14
+                || ChatEmojiPicker.covers(x, y)) return false;
+        @SuppressWarnings("unchecked")
+        List<GuiButton> buttons = (List<GuiButton>) BUTTONS.get(screen);
+        for (GuiButton b : buttons) {
+            if (b.visible && x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height)
+                return false;
+        }
+        return true;
     }
 
     @SubscribeEvent
@@ -79,13 +178,50 @@ public final class ServerUi {
                 || game.gameSettings.hideGUI
                 || game.world == null) return;
         ScaledResolution size = (ScaledResolution) SIZE.get(event);
-        UiRenderer.draw(hud, size.getScaledWidth(), size.getScaledHeight(), -1, -1);
+        int w = size.getScaledWidth(), h = size.getScaledHeight();
+        int x = Mouse.getX() * w / game.displayWidth,
+                y = h - Mouse.getY() * h / game.displayHeight - 1;
+        if (!hudPointer(x, y)) x = y = Integer.MIN_VALUE;
+        UiRenderer.draw(hud, w, h, x, y);
+    }
+
+    @SubscribeEvent
+    public void screenChanged(GuiOpenEvent event) {
+        Arrays.fill(hudPressed, false);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW)
+    public void hudClick(GuiScreenEvent.MouseInputEvent.Pre event) throws IllegalAccessException {
+        int button = Mouse.getEventButton();
+        if (button < 0 || button >= hudPressed.length) return;
+        if (!Mouse.getEventButtonState()) {
+            if (hudPressed[button]) event.setCanceled(true);
+            hudPressed[button] = false;
+            return;
+        }
+        if (hud == null || game.currentScreen == null) return;
+        int w = game.currentScreen.width, h = game.currentScreen.height;
+        int x = Mouse.getEventX() * w / game.displayWidth,
+                y = h - Mouse.getEventY() * h / game.displayHeight - 1;
+        if (!hudPointer(x, y)) return;
+        UiLayout.Part p = hud.new View(w, h).hit(x, y);
+        if (p == null || !p.button) return;
+        hudPressed[button] = true;
+        event.setCanceled(true);
+        click(hud, p, button);
+    }
+
+    private void click(UiLayout ui, UiLayout.Part p, int button) {
+        new GuiButton(0, 0, 0, "").playPressSound(game.getSoundHandler());
+        send(13, ui.token, p.id, button);
     }
 
     static PacketBuffer packet(int op, long token, String button, int mouse) {
         PacketBuffer data = new PacketBuffer(Unpooled.buffer());
         data.writeInt(op);
         data.writeLong(token);
+        if (op == 2) data.writeInt(mouse);
+        if (op == 15) data.writeShort(mouse);
         if (button != null) {
             data.writeString(button);
             data.writeInt(mouse);
@@ -97,14 +233,57 @@ public final class ServerUi {
         if (game.getConnection() != null)
             game.getConnection()
                     .sendPacket(
-                            new FMLProxyPacket(packet(op, token, button, mouse), CHANNEL).toC17Packet());
+                            new FMLProxyPacket(packet(op, token, button, mouse), CHANNEL)
+                                    .toC17Packet());
     }
 
     private final class Screen extends GuiScreen {
-        private final UiLayout ui;
+        private UiLayout ui;
 
         Screen(UiLayout ui) {
-            this.ui = ui;
+            layout(ui);
+        }
+
+        void layout(UiLayout next) {
+            if (ui != null) next.move(ui.ticks);
+            int id = 0;
+            for (UiLayout.Part p : next.parts) {
+                if (!p.input) continue;
+                p.field = new GuiTextField(id++, game.fontRenderer, p.x, p.y, p.width, p.height);
+                p.field.setMaxStringLength(p.maxString);
+                p.field.setText(p.text);
+                if (ui != null)
+                    for (UiLayout.Part prior : ui.parts) {
+                        if (prior.field != null && prior.id.equals(p.id)) {
+                            p.field.setText(prior.field.getText());
+                            p.field.setFocused(prior.field.isFocused());
+                        }
+                    }
+            }
+            ui = next;
+        }
+
+        @Override
+        public void updateScreen() {
+            for (UiLayout.Part p : ui.parts) if (p.field != null) p.field.updateCursorCounter();
+        }
+
+        @Override
+        protected void keyTyped(char c, int key) throws IOException {
+            if (key == Keyboard.KEY_ESCAPE) {
+                if (ui.closable || isShiftKeyDown()) super.keyTyped(c, key);
+                return;
+            }
+            for (UiLayout.Part p : ui.parts)
+                if (p.field != null && p.field.isFocused()) {
+                    p.field.textboxKeyTyped(c, key);
+                    return;
+                }
+            if (ui.extended
+                    && ui.closable
+                    && key == game.gameSettings.keyBindInventory.getKeyCode())
+                game.displayGuiScreen(null);
+            else super.keyTyped(c, key);
         }
 
         @Override
@@ -123,9 +302,10 @@ public final class ServerUi {
         protected void mouseClicked(int x, int y, int button) {
             if (active != this || (button != 0 && button != 1)) return;
             UiLayout.Part p = ui.new View(width, height).hit(x, y);
+            for (UiLayout.Part field : ui.parts)
+                if (field.field != null) field.field.setFocused(field == p);
             if (p == null || !p.button) return;
-            new GuiButton(0, 0, 0, "").playPressSound(game.getSoundHandler());
-            send(13, ui.token, p.id, button);
+            click(ui, p, button);
         }
 
         @Override

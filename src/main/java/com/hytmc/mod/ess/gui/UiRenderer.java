@@ -7,11 +7,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.fml.client.config.GuiUtils;
 
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 final class UiRenderer {
@@ -23,6 +27,9 @@ final class UiRenderer {
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
         boolean alpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
+        boolean tip = ui.hud && hovered != null && !hovered.tip.isEmpty();
+        boolean lighting = tip && GL11.glIsEnabled(GL11.GL_LIGHTING);
+        boolean rescale = tip && GL11.glIsEnabled(GL12.GL_RESCALE_NORMAL);
         GlStateManager.pushMatrix();
         try {
             GlStateManager.disableDepth();
@@ -44,12 +51,22 @@ final class UiRenderer {
                     Gui.drawModalRectWithCustomSizedTexture(
                             p.x, p.y, 0, 0, p.width, p.height, p.width, p.height);
                 }
-                if (!p.text.isEmpty()) text(mc.fontRenderer, p);
+                if (p.field != null) p.field.drawTextBox();
+                else if (!p.text.isEmpty()) text(mc.fontRenderer, p);
+            }
+            if (tip) {
+                GlStateManager.translate(-view.left, -view.top, 0);
+                GuiUtils.drawHoveringText(
+                        Arrays.asList(hovered.tip.split("\n")), mouseX, mouseY, width, height, -1, mc.fontRenderer);
             }
         } finally {
             GlStateManager.popMatrix();
             GlStateManager.color(1, 1, 1, 1);
+            // Forge 绘制提示后会开启物品光照, 后续的聊天输入框仍需按 HUD 亮度绘制.
+            if (tip && !lighting) RenderHelper.disableStandardItemLighting();
+            if (tip && !rescale) GlStateManager.disableRescaleNormal();
             if (depth) GlStateManager.enableDepth();
+            else GlStateManager.disableDepth();
             if (blend) GlStateManager.enableBlend();
             else GlStateManager.disableBlend();
             if (!alpha) GlStateManager.disableAlpha();
@@ -57,11 +74,15 @@ final class UiRenderer {
         return hovered;
     }
 
-    private static List<String> wrap(FontRenderer font, String text, int width, int height) {
-        int limit = Math.min(32, (height + 2) / 11);
+    private static List<String> wrap(FontRenderer font, UiLayout.Part p, int width, int height) {
+        int limit = p.extended ? 64 : Math.min(32, (height + 2) / 11);
         List<String> lines = new ArrayList<>();
-        for (String line : Glyphs.compact(text).split("\n", -1)) {
+        for (String line : Glyphs.compact(p.text).split("\n", -1)) {
             if (lines.size() >= limit) break;
+            if (!p.wrap) {
+                lines.add(line);
+                continue;
+            }
             if (line.isEmpty()) lines.add("");
             while (!line.isEmpty() && lines.size() < limit) {
                 String fit = font.trimStringToWidth(line, width);
@@ -77,7 +98,7 @@ final class UiRenderer {
     private static void text(FontRenderer font, UiLayout.Part p) {
         int width = (int) (p.width / p.scale), height = (int) (p.height / p.scale);
         if (p.lines == null || p.unicode != font.getUnicodeFlag()) {
-            p.lines = wrap(font, p.text, width, height);
+            p.lines = wrap(font, p, width, height);
             p.unicode = font.getUnicodeFlag();
         }
         if (p.lines.isEmpty() || p.textColor >>> 24 == 0) return;
@@ -87,12 +108,14 @@ final class UiRenderer {
         try {
             GlStateManager.translate(p.x, p.y, 0);
             GlStateManager.scale(p.scale, p.scale, 1);
-            int y = (height - p.lines.size() * 11 + 3) / 2;
+            int step = p.extended ? 10 : 11;
+            int free = height - p.lines.size() * step + (p.extended ? 1 : 3);
+            int y = p.vertical.equals("top") ? 0 : p.vertical.equals("bottom") ? free : free / 2;
             for (String line : p.lines) {
                 int spare = width - font.getStringWidth(line);
                 int x = p.align.equals("left") ? 0 : p.align.equals("right") ? spare : spare / 2;
                 font.drawString(line, x, y, p.textColor, p.shadow);
-                y += 11;
+                y += step;
             }
         } finally {
             GlStateManager.popMatrix();

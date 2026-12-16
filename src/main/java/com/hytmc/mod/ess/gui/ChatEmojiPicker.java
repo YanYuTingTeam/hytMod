@@ -40,6 +40,10 @@ public final class ChatEmojiPicker implements IModProxy {
                 && menu.input.getVisible();
     }
 
+    static boolean covers(int x, int y) {
+        return buttonVisible() && (menu.overButton(x, y) || menu.overPanel(x, y));
+    }
+
     // Forge 从底部 48 处开始绘制, 1.8.9 的鼠标命中则从底部单独计算.
     public static float chatTranslateY() {
         return buttonVisible() ? 48 - CHAT_BOTTOM : 20;
@@ -135,6 +139,10 @@ public final class ChatEmojiPicker implements IModProxy {
                     && y < buttonY + BUTTON_HEIGHT;
         }
 
+        boolean overPanel(int x, int y) {
+            return open && x >= left && x < right && y >= top && y < buttonY - 2;
+        }
+
         int faceAt(int x, int y) {
             int dx = x - left - PAD, dy = y - top - PAD;
             if (dx < 0 || dx >= COLS * CELL || dy < 0 || dy >= ROWS * CELL) return -1;
@@ -153,8 +161,7 @@ public final class ChatEmojiPicker implements IModProxy {
                 open = !open;
                 return true;
             }
-            if (!open) return false;
-            if (x < left || x >= right || y < top || y >= buttonY - 2) {
+            if (!overPanel(x, y)) {
                 open = false;
                 return false;
             }

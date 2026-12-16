@@ -115,6 +115,7 @@ public final class TagChannel {
             if (tags && !ready) send(ASSET, "hello");
             if (ui != null) ui.hello();
         }
+        if (ui != null) ui.tick(ticks);
         if (ticks % 5 == 0) PlateTextures.requestNext();
     }
 
