@@ -21,8 +21,15 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 import org.lwjgl.opengl.GL11;
 
+import java.lang.reflect.Field;
+
 /** Adds a picker to the existing chat without replacing its history, completion or send logic. */
 public final class ChatEmojiPicker implements IModProxy {
+    // 两版都有这些字段, 1.8.9 的事件没有对应的 getter.
+    private static final Field GUI = ReflectionHelper.findField(GuiScreenEvent.class, "gui");
+    private static final Field MOUSE_X = ReflectionHelper.findField(GuiScreenEvent.DrawScreenEvent.class, "mouseX");
+    private static final Field MOUSE_Y = ReflectionHelper.findField(GuiScreenEvent.DrawScreenEvent.class, "mouseY");
+    private static final Field INPUT = ReflectionHelper.findField(GuiChat.class, new String[]{"inputField", "field_146415_a"});
     private Menu menu;
     private boolean consumedPress;
 
@@ -38,26 +45,27 @@ public final class ChatEmojiPicker implements IModProxy {
     }
 
     @SubscribeEvent
-    public void onInit(GuiScreenEvent.InitGuiEvent.Post event) {
-        if (!(event.getGui() instanceof GuiChat)) return;
-        GuiChat chat = (GuiChat) event.getGui();
-        GuiTextField input =
-                ReflectionHelper.getPrivateValue(
-                        GuiChat.class, chat, "inputField", "field_146415_a");
+    public void onInit(GuiScreenEvent.InitGuiEvent.Post event) throws IllegalAccessException {
+        Object screen = GUI.get(event);
+        if (!(screen instanceof GuiChat)) return;
+        GuiChat chat = (GuiChat) screen;
+        GuiTextField input = (GuiTextField) INPUT.get(chat);
         menu = input == null ? null : new Menu(input, chat.width);
     }
 
     @SubscribeEvent
-    public void draw(GuiScreenEvent.DrawScreenEvent.Post event) {
-        if (menu != null && event.getGui() instanceof GuiChat && menu.input.getVisible()) {
-            menu.draw(Minecraft.getMinecraft().fontRenderer, event.getMouseX(), event.getMouseY());
+    public void draw(GuiScreenEvent.DrawScreenEvent.Post event) throws IllegalAccessException {
+        if (menu != null && GUI.get(event) instanceof GuiChat && menu.input.getVisible()) {
+            menu.draw(Minecraft.getMinecraft().fontRenderer, MOUSE_X.getInt(event), MOUSE_Y.getInt(event));
         }
     }
 
     @SubscribeEvent
-    public void mouse(GuiScreenEvent.MouseInputEvent.Pre event) {
-        if (menu == null || !(event.getGui() instanceof GuiChat) || !menu.input.getVisible())
-            return;
+    public void mouse(GuiScreenEvent.MouseInputEvent.Pre event) throws IllegalAccessException {
+        if (menu == null || !menu.input.getVisible()) return;
+        Object screen = GUI.get(event);
+        if (!(screen instanceof GuiChat)) return;
+        GuiChat chat = (GuiChat) screen;
         if (Mouse.getEventButton() != 0) return;
         if (!Mouse.getEventButtonState()) {
             if (consumedPress) event.setCanceled(true);
@@ -65,11 +73,8 @@ public final class ChatEmojiPicker implements IModProxy {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        int x = Mouse.getEventX() * event.getGui().width / mc.displayWidth;
-        int y =
-                event.getGui().height
-                        - Mouse.getEventY() * event.getGui().height / mc.displayHeight
-                        - 1;
+        int x = Mouse.getEventX() * chat.width / mc.displayWidth;
+        int y = chat.height - Mouse.getEventY() * chat.height / mc.displayHeight - 1;
         // GuiChat checks clickable messages before its own buttons. Consume picker clicks first.
         consumedPress = menu.click(x, y);
         if (consumedPress) {
@@ -79,10 +84,10 @@ public final class ChatEmojiPicker implements IModProxy {
     }
 
     @SubscribeEvent
-    public void key(GuiScreenEvent.KeyboardInputEvent.Pre event) {
+    public void key(GuiScreenEvent.KeyboardInputEvent.Pre event) throws IllegalAccessException {
         if (menu != null
                 && menu.open
-                && event.getGui() instanceof GuiChat
+                && GUI.get(event) instanceof GuiChat
                 && Keyboard.getEventKeyState()
                 && Keyboard.getEventKey() == Keyboard.KEY_ESCAPE) {
             menu.open = false;

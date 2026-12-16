@@ -7,7 +7,7 @@ import net.minecraft.client.gui.*;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.util.ResourceLocation;
-import net.minecraft.util.text.TextFormatting;
+import net.minecraft.util.StringUtils;
 
 import java.awt.*;
 import java.awt.image.BufferedImage;
@@ -63,7 +63,7 @@ final class PlateFonts {
                 && !"bold".equals(font)
                 && (FONTS.size() < 32 || FONTS.containsKey(font))) {
             Font face = FONTS.computeIfAbsent(font, PlateFonts::load).orElse(null);
-            String unformatted = TextFormatting.getTextWithoutFormattingCodes(text);
+            String unformatted = StringUtils.stripControlCodes(text);
             if (face != null
                     && Glyphs.compact(text).equals(text)
                     && face.canDisplayUpTo(unformatted) < 0) {

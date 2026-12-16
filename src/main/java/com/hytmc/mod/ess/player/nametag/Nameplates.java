@@ -4,12 +4,14 @@ import com.hytmc.mod.ess.player.animation.JointPlayer;
 import com.hytmc.mod.ess.player.info.RenderPlayerHeadArmourTip;
 import com.hytmc.mod.ess.text.Glyphs;
 import com.netease.mc.pcmod.libs.proxy.ModProxy;
+import com.netease.mc.pcmod.libs.util.Compat;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.AbstractClientPlayer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.entity.*;
+import net.minecraft.entity.Entity;
 import net.minecraft.scoreboard.ScorePlayerTeam;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.MinecraftForgeClient;
@@ -20,10 +22,12 @@ import net.minecraftforge.common.config.Configuration;
 import net.minecraftforge.fml.common.event.*;
 import net.minecraftforge.fml.common.eventhandler.*;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
 
 import org.lwjgl.opengl.GL11;
 
 import java.io.*;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.ArrayList;
@@ -32,6 +36,13 @@ import java.util.List;
 import java.util.Properties;
 
 public final class Nameplates extends ModProxy {
+    private static final Field ENTITY = ReflectionHelper.findField(RenderLivingEvent.class, "entity");
+    private static final Field RENDERER = ReflectionHelper.findField(RenderLivingEvent.class, "renderer");
+    private static final Field X = ReflectionHelper.findField(RenderLivingEvent.class, "x");
+    private static final Field Y = ReflectionHelper.findField(RenderLivingEvent.class, "y");
+    private static final Field Z = ReflectionHelper.findField(RenderLivingEvent.class, "z");
+    private static final Field RIDER = Compat.isNewApi() ? null :
+            ReflectionHelper.findField(Entity.class, new String[]{"riddenByEntity", "field_70153_n"});
     private static boolean enabled, equipment, showSelf, hideBehindWalls;
     private static final PlateDepth terrain = new PlateDepth();
     private static final List<Pending> pending = new ArrayList<>();
@@ -46,6 +57,7 @@ public final class Nameplates extends ModProxy {
         JointPlayer.disableMoreBends =
                 cfg.getBoolean("disableMoreBends", "appearance", true, "使用普通下蹲，关闭额外屈膝和弯肘");
         enabled = cfg.getBoolean("nameplates", "appearance", true, "接收自定义名牌");
+        boolean serverUi = cfg.getBoolean("serverUi", "appearance", true, "接收服务端菜单和 HUD");
         equipment = cfg.getBoolean("equipment", "appearance", true, "头顶盔甲和手持剑图标");
         showSelf = cfg.getBoolean("showSelf", "appearance", true, "第三人称显示自己的自定义名牌");
         hideBehindWalls = cfg.getBoolean("hideBehindWalls", "appearance", false, "遮挡时隐藏自定义名牌");
@@ -64,7 +76,7 @@ public final class Nameplates extends ModProxy {
         } catch (IOException | IllegalArgumentException ex) {
             event.getModLog().warn("Invalid hytMod emoji aliases", ex);
         }
-        if (enabled) MinecraftForge.EVENT_BUS.register(new TagChannel());
+        if (enabled || serverUi) MinecraftForge.EVENT_BUS.register(new TagChannel(enabled, serverUi));
         if (enabled || equipment) MinecraftForge.EVENT_BUS.register(this);
     }
 
@@ -136,29 +148,23 @@ public final class Nameplates extends ModProxy {
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
-    public void self(RenderLivingEvent.Specials.Pre<?> e) {
+    public void self(RenderLivingEvent.Specials.Pre<?> e) throws IllegalAccessException {
         Minecraft mc = Minecraft.getMinecraft();
         if (!enabled
                 || !showSelf
                 || mc.player == null
-                || e.getEntity() != mc.player
-                || mc.getRenderViewEntity() != mc.player
-                || !(e.getRenderer() instanceof RenderPlayer)
                 || mc.gameSettings.thirdPersonView == 0
+                || mc.getRenderViewEntity() != mc.player
+                || ENTITY.get(e) != mc.player
+                || !(RENDERER.get(e) instanceof RenderPlayer)
                 || !Minecraft.isGuiEnabled()
                 || mc.player.isInvisible()
                 || mc.player.isSpectator()
-                || mc.player.isBeingRidden()) return;
+                || (RIDER == null ? mc.player.isBeingRidden() : RIDER.get(mc.player) != null)) return;
         Tag tag = TagChannel.TAGS.get(mc.player.getName());
         if (tag != null && tag.display != null) {
             e.setCanceled(true);
-            render(
-                    mc.player,
-                    e.getX(),
-                    e.getY(),
-                    e.getZ(),
-                    mc.player.getDisplayName().getFormattedText(),
-                    0);
+            render(mc.player, X.getDouble(e), Y.getDouble(e), Z.getDouble(e), mc.player.getName(), 0);
         }
     }
 
@@ -167,7 +173,7 @@ public final class Nameplates extends ModProxy {
             Object entity, double x, double y, double z, String vanilla, double distanceSq) {
         if (!enabled && !equipment) return false;
         AbstractClientPlayer p = (AbstractClientPlayer) entity;
-        if (p.getTags().contains("cancelRenderName")) return true;
+        if (Compat.isNewApi() && p.getTags().contains("cancelRenderName")) return true;
         Minecraft mc = Minecraft.getMinecraft();
         Tag tag = enabled ? TagChannel.TAGS.get(p.getName()) : null;
         Tag.Display display = tag == null ? null : tag.display;
@@ -219,6 +225,20 @@ public final class Nameplates extends ModProxy {
 
     private static void line(String text, double x, double y, double z, boolean sneak) {
         Minecraft mc = Minecraft.getMinecraft();
+        if (!Compat.isNewApi()) {
+            billboard(x, y, z, 1, () -> {
+                int half = mc.fontRenderer.getStringWidth(text) / 2;
+                if (!sneak && !hideBehindWalls) GlStateManager.disableDepth();
+                Gui.drawRect(-half - 1, -1, half + 1, 8, 0x40000000);
+                GlStateManager.enableBlend();
+                if (!sneak && !hideBehindWalls) {
+                    mc.fontRenderer.drawString(text, -half, 0, 0x20FFFFFF);
+                    GlStateManager.enableDepth();
+                }
+                mc.fontRenderer.drawString(text, -half, 0, sneak ? 0x20FFFFFF : 0xFFFFFFFF);
+            });
+            return;
+        }
         RenderManager r = mc.getRenderManager();
         EntityRenderer.drawNameplate(
                 mc.fontRenderer,

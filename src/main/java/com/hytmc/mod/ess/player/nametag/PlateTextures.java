@@ -8,7 +8,7 @@ import java.awt.image.BufferedImage;
 import java.util.*;
 import java.util.concurrent.*;
 
-final class PlateTextures {
+public final class PlateTextures {
     private static final Minecraft MC = Minecraft.getMinecraft();
     private static final Map<String, PlateTextures> CACHE = new LinkedHashMap<>(32, .75f, true);
     private static final Set<String> QUEUE = new LinkedHashSet<>();
@@ -53,7 +53,7 @@ final class PlateTextures {
         return location;
     }
 
-    static ResourceLocation resolve(String path) {
+    public static ResourceLocation resolve(String path) {
         if (path.isEmpty()) return null;
         if (!path.startsWith("fakegerm:")) {
             if (!path.endsWith(".png") || path.contains("..") || path.startsWith("/")) return null;

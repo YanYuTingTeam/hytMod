@@ -15,6 +15,7 @@ public final class CoreTransformer implements IClassTransformer {
     private static final String COMPONENTS = "net.minecraft.client.gui.GuiUtilRenderComponents";
     private static final String PLAYER = "net.minecraft.client.renderer.entity.RenderPlayer";
     private static final String LIVING = "net.minecraft.client.renderer.entity.RenderLivingBase";
+    private static final String OLD_LIVING = "net.minecraft.client.renderer.entity.RendererLivingEntity";
     private static final String WORLD = "net.minecraft.client.renderer.RenderGlobal";
     private static final String PLATES = ESS + "player/nametag/Nameplates";
     private static final String ARMOR =
@@ -28,6 +29,7 @@ public final class CoreTransformer implements IClassTransformer {
                         || COMPONENTS.equals(transformedName)
                         || PLAYER.equals(transformedName)
                         || LIVING.equals(transformedName)
+                        || OLD_LIVING.equals(transformedName)
                         || WORLD.equals(transformedName)
                         || ARMOR.equals(transformedName))) return bytes;
         ClassNode node = new ClassNode();
@@ -40,7 +42,7 @@ public final class CoreTransformer implements IClassTransformer {
                         && m.desc.equals(
                                 "(Lnet/minecraft/entity/Entity;Lnet/minecraft/client/renderer/culling/ICamera;F)V"))
                     m.instructions.insert(call(PLATES, "beginEntities", "()V"));
-        } else if (LIVING.equals(transformedName)) {
+        } else if (LIVING.equals(transformedName) || OLD_LIVING.equals(transformedName)) {
             for (MethodNode m : node.methods) {
                 if (!named(m, "renderName", "func_177067_a")
                         || !m.desc.equals("(Lnet/minecraft/entity/EntityLivingBase;DDD)V")) continue;
@@ -58,14 +60,17 @@ public final class CoreTransformer implements IClassTransformer {
         } else if (PLAYER.equals(transformedName)) {
             replaceModel(node, "ModelPlayer", "JointPlayer", "(FZ)V");
             for (MethodNode m : node.methods) {
-                if (named(m, "renderEntityName", "func_188296_a")
+                boolean legacy = named(m, "renderOffsetLivingLabel", "func_177069_a")
                         && m.desc.equals(
-                                "(Lnet/minecraft/client/entity/AbstractClientPlayer;DDDLjava/lang/String;D)V")) {
+                                "(Lnet/minecraft/client/entity/AbstractClientPlayer;DDDLjava/lang/String;FD)V");
+                if (legacy || (named(m, "renderEntityName", "func_188296_a")
+                        && m.desc.equals(
+                                "(Lnet/minecraft/client/entity/AbstractClientPlayer;DDDLjava/lang/String;D)V"))) {
                     InsnList code = new InsnList();
                     code.add(new VarInsnNode(ALOAD, 1));
                     for (int i = 2; i <= 6; i += 2) code.add(new VarInsnNode(DLOAD, i));
                     code.add(new VarInsnNode(ALOAD, 8));
-                    code.add(new VarInsnNode(DLOAD, 9));
+                    code.add(new VarInsnNode(DLOAD, legacy ? 10 : 9));
                     code.add(
                             call(
                                     PLATES,
@@ -110,7 +115,8 @@ public final class CoreTransformer implements IClassTransformer {
 
     private static void patchChat(ClassNode c) {
         for (MethodNode m : c.methods) {
-            if (!named(m, "splitText", "func_178908_a")) continue;
+            if (!named(m, "splitText", "func_178908_a")
+                    || !m.desc.startsWith("(Lnet/minecraft/util/text/ITextComponent;")) continue;
             // Only touch the mutable, flattened working list, before the first width calculation.
             for (AbstractInsnNode n : m.instructions.toArray()) {
                 if (!(n instanceof MethodInsnNode)) continue;

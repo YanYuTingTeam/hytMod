@@ -1,9 +1,14 @@
 package com.hytmc.mod.ess.player.animation;
 
+import com.netease.mc.pcmod.libs.util.Compat;
+
 import net.minecraft.client.entity.AbstractClientPlayer;
 import net.minecraft.client.model.*;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
 
+import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -11,6 +16,8 @@ import javax.vecmath.Matrix3f;
 import javax.vecmath.Vector3f;
 
 final class Joints {
+    private static final Field ITEM_USE = Compat.isNewApi() ? null :
+            ReflectionHelper.findField(EntityPlayer.class, new String[]{"itemInUseCount", "field_71072_f"});
     private static final Map<Entity, SneakPose> POSES = new WeakHashMap<>();
     final JointPart left, right, leftLeg, rightLeg;
     private final float armY;
@@ -48,7 +55,8 @@ final class Joints {
                 || tick == 0
                 || scale <= 0) return;
         AbstractClientPlayer p = (AbstractClientPlayer) entity;
-        if (p.isElytraFlying() || p.isPlayerSleeping() || p.isInWater() || p.isOnLadder()) {
+        if ((Compat.isNewApi() && p.isElytraFlying())
+                || p.isPlayerSleeping() || p.isInWater() || p.isOnLadder()) {
             POSES.remove(p);
             return;
         }
@@ -70,7 +78,16 @@ final class Joints {
             POSES.remove(p);
             return;
         }
-        applyBends(m, pose, scale, p.isHandActive());
+        applyBends(m, pose, scale, usingItem(p));
+    }
+
+    private static boolean usingItem(AbstractClientPlayer p) {
+        if (ITEM_USE == null) return p.isHandActive();
+        try {
+            return ITEM_USE.getInt(p) > 0;
+        } catch (IllegalAccessException ignored) {
+            return false;
+        }
     }
 
     // HYTGerm's default uses the biped angles, but the head and arms are children of the body.
@@ -102,8 +119,8 @@ final class Joints {
         ModelBase.copyModelAngles(m.bipedHead, m.bipedHeadwear);
         if (m.swingProgress <= 0
                 && !usingItem
-                && m.rightArmPose != ModelBiped.ArmPose.BLOCK
-                && m.leftArmPose != ModelBiped.ArmPose.BLOCK) {
+                && (!Compat.isNewApi() || (m.rightArmPose != ModelBiped.ArmPose.BLOCK
+                        && m.leftArmPose != ModelBiped.ArmPose.BLOCK))) {
             float vanillaTilt = m.isSneak ? .4f : 0;
             left.rotateAngleX = mix(left.rotateAngleX - vanillaTilt, rad(-20 + pose.arm), w);
             right.rotateAngleX = mix(right.rotateAngleX - vanillaTilt, rad(-20 - pose.arm), w);

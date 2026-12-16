@@ -1,16 +1,21 @@
 package com.hytmc.mod.ess.player.nametag;
 
+import com.hytmc.mod.ess.gui.ServerUi;
+
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.network.PacketBuffer;
-import net.minecraft.network.play.client.CPacketCustomPayload;
+import net.minecraft.network.NetworkManager;
+import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 import net.minecraftforge.fml.common.network.NetworkRegistry;
+import net.minecraftforge.fml.common.network.internal.FMLProxyPacket;
+import net.minecraftforge.fml.relauncher.ReflectionHelper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -21,24 +26,35 @@ public final class TagChannel {
     private WorldClient world;
     private int ticks;
     private boolean ready;
+    private final boolean tags;
+    private final ServerUi ui;
     private final Minecraft mc = Minecraft.getMinecraft();
 
-    TagChannel() {
-        NetworkRegistry.INSTANCE.newEventDrivenChannel(UPDATE).register(this);
+    TagChannel(boolean tags, boolean serverUi) {
+        this.tags = tags;
+        ui = serverUi ? new ServerUi() : null;
+        if (tags) NetworkRegistry.INSTANCE.newEventDrivenChannel(UPDATE).register(this);
         NetworkRegistry.INSTANCE.newEventDrivenChannel(ASSET).register(this);
+        if (ui != null) {
+            NetworkRegistry.INSTANCE.newEventDrivenChannel(ServerUi.CHANNEL).register(this);
+            MinecraftForge.EVENT_BUS.register(ui);
+        }
     }
 
     @SubscribeEvent
     public void packet(FMLNetworkEvent.ClientCustomPacketEvent event) {
-        String channel = event.getPacket().channel();
-        ByteBuf payload = event.getPacket().payload();
+        FMLProxyPacket packet = ReflectionHelper.getPrivateValue(
+                FMLNetworkEvent.CustomPacketEvent.class, event, "packet");
+        NetworkManager manager = ReflectionHelper.getPrivateValue(FMLNetworkEvent.class, event, "manager");
+        String channel = packet.channel();
+        ByteBuf payload = packet.payload();
         if (payload.readableBytes() > 32767 || payload.readableBytes() < 4) return;
         byte[] data = new byte[payload.readableBytes()];
         payload.getBytes(payload.readerIndex(), data);
         mc.addScheduledTask(
                 () -> {
                     if (mc.getConnection() == null
-                            || mc.getConnection().getNetworkManager() != event.getManager()) return;
+                            || mc.getConnection().getNetworkManager() != manager) return;
                     if (ASSET.equals(channel)) {
                         if (data.length == 5
                                 && "ready".equals(new String(data, StandardCharsets.US_ASCII)))
@@ -49,6 +65,11 @@ public final class TagChannel {
                     PacketBuffer in = new PacketBuffer(Unpooled.wrappedBuffer(data));
                     try {
                         int op = in.readInt();
+                        if (ServerUi.CHANNEL.equals(channel)) {
+                            if (ui != null && world == mc.world) ui.receive(op, in);
+                            return;
+                        }
+                        if (!tags || !UPDATE.equals(channel)) return;
                         if (op != 78 && op != 710) return;
                         String name = in.readString(64);
                         int type = in.readInt();
@@ -75,6 +96,7 @@ public final class TagChannel {
             world = mc.world;
             ticks = 0;
             ready = false;
+            if (ui != null) ui.clear();
             TAGS.clear();
             PlateTextures.clear();
             PlateFonts.clear();
@@ -83,21 +105,21 @@ public final class TagChannel {
         ticks++;
         // Vanilla servers may not advertise Forge channels. Explicitly subscribe before asking for
         // the table.
-        if (ticks == 5 || (!ready && ticks == 30)) {
-            if (ticks == 5) send("REGISTER", UPDATE + "\0" + ASSET);
-            send(ASSET, "hello");
+        if (ticks == 5 || ticks == 30) {
+            if (ticks == 5)
+                send(
+                        "REGISTER",
+                        (tags ? UPDATE + "\0" : "")
+                                + ASSET
+                                + (ui == null ? "" : "\0" + ServerUi.CHANNEL));
+            if (tags && !ready) send(ASSET, "hello");
+            if (ui != null) ui.hello();
         }
         if (ticks % 5 == 0) PlateTextures.requestNext();
     }
 
     static void send(String channel, String data) {
-        Minecraft.getMinecraft()
-                .getConnection()
-                .sendPacket(
-                        new CPacketCustomPayload(
-                                channel,
-                                new PacketBuffer(
-                                        Unpooled.wrappedBuffer(
-                                                data.getBytes(StandardCharsets.US_ASCII)))));
+        PacketBuffer buffer = new PacketBuffer(Unpooled.wrappedBuffer(data.getBytes(StandardCharsets.US_ASCII)));
+        Minecraft.getMinecraft().getConnection().sendPacket(new FMLProxyPacket(buffer, channel).toC17Packet());
     }
 }
