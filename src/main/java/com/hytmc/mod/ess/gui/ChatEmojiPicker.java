@@ -30,8 +30,24 @@ public final class ChatEmojiPicker implements IModProxy {
     private static final Field MOUSE_X = ReflectionHelper.findField(GuiScreenEvent.DrawScreenEvent.class, "mouseX");
     private static final Field MOUSE_Y = ReflectionHelper.findField(GuiScreenEvent.DrawScreenEvent.class, "mouseY");
     private static final Field INPUT = ReflectionHelper.findField(GuiChat.class, new String[]{"inputField", "field_146415_a"});
-    private Menu menu;
+    private static final int CHAT_BOTTOM = 40;
+    private static Menu menu;
     private boolean consumedPress;
+
+    private static boolean buttonVisible() {
+        return menu != null
+                && Minecraft.getMinecraft().currentScreen instanceof GuiChat
+                && menu.input.getVisible();
+    }
+
+    // Forge 从底部 48 处开始绘制, 1.8.9 的鼠标命中则从底部单独计算.
+    public static float chatTranslateY() {
+        return buttonVisible() ? 48 - CHAT_BOTTOM : 20;
+    }
+
+    public static int chatHitY() {
+        return buttonVisible() ? CHAT_BOTTOM : 27;
+    }
 
     @Override
     public void onFMLInit(FMLInitializationEvent event) {

@@ -12,6 +12,7 @@ public final class CoreTransformer implements IClassTransformer {
     private static final String ESS = "com/hytmc/mod/ess/";
     private static final String GLYPHS = ESS + "text/Glyphs";
     private static final String FONT = "net.minecraft.client.gui.FontRenderer";
+    private static final String CHAT = "net.minecraft.client.gui.GuiNewChat";
     private static final String COMPONENTS = "net.minecraft.client.gui.GuiUtilRenderComponents";
     private static final String PLAYER = "net.minecraft.client.renderer.entity.RenderPlayer";
     private static final String LIVING = "net.minecraft.client.renderer.entity.RenderLivingBase";
@@ -26,6 +27,7 @@ public final class CoreTransformer implements IClassTransformer {
     public byte[] transform(String name, String transformedName, byte[] bytes) {
         if (bytes == null
                 || !(FONT.equals(transformedName)
+                        || CHAT.equals(transformedName)
                         || COMPONENTS.equals(transformedName)
                         || PLAYER.equals(transformedName)
                         || LIVING.equals(transformedName)
@@ -36,7 +38,9 @@ public final class CoreTransformer implements IClassTransformer {
         new ClassReader(bytes).accept(node, 0);
         if (FONT.equals(transformedName)) patchFont(node);
         else if (COMPONENTS.equals(transformedName)) patchChat(node);
-        else if (WORLD.equals(transformedName)) {
+        else if (CHAT.equals(transformedName)) {
+            if (!patchLegacyChat(node)) return bytes;
+        } else if (WORLD.equals(transformedName)) {
             for (MethodNode m : node.methods)
                 if (named(m, "renderEntities", "func_180446_a")
                         && m.desc.equals(
@@ -111,6 +115,40 @@ public final class CoreTransformer implements IClassTransformer {
                     break;
                 }
             }
+    }
+
+    private static boolean patchLegacyChat(ClassNode c) {
+        MethodNode draw = null, hit = null;
+        for (MethodNode m : c.methods) {
+            if (named(m, "drawChat", "func_146230_a") && m.desc.equals("(I)V")) draw = m;
+            if (named(m, "getChatComponent", "func_146236_a")
+                    && m.desc.equals("(II)Lnet/minecraft/util/IChatComponent;")) hit = m;
+        }
+        if (draw == null || hit == null) return false;
+
+        // 仅成对替换 translate(2, 20, 0) 和 mouseY / scale - 27, 避免显示与点击错行.
+        AbstractInsnNode y = chatOffset(draw, FCONST_2, 20f, FCONST_0);
+        AbstractInsnNode bottom = chatOffset(hit, IDIV, 27, ISUB);
+        if (y == null || bottom == null) return false;
+        String picker = ESS + "gui/ChatEmojiPicker";
+        draw.instructions.set(y, call(picker, "chatTranslateY", "()F"));
+        hit.instructions.set(bottom, call(picker, "chatHitY", "()I"));
+        return true;
+    }
+
+    private static AbstractInsnNode chatOffset(MethodNode m, int before, Number value, int after) {
+        AbstractInsnNode[] code = m.instructions.toArray();
+        AbstractInsnNode found = null;
+        for (int i = 1; i + 1 < code.length; i++) {
+            if (code[i - 1].getOpcode() != before || code[i + 1].getOpcode() != after) continue;
+            AbstractInsnNode n = code[i];
+            if ((n instanceof LdcInsnNode && value.equals(((LdcInsnNode) n).cst))
+                    || (n.getOpcode() == BIPUSH && value.equals(((IntInsnNode) n).operand))) {
+                if (found != null) return null;
+                found = n;
+            }
+        }
+        return found;
     }
 
     private static void patchChat(ClassNode c) {
