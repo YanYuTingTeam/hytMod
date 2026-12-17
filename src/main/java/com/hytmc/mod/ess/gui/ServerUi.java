@@ -19,6 +19,7 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.client.event.RenderLivingEvent;
 import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
@@ -131,7 +132,7 @@ public final class ServerUi {
 
     private void showHud(UiLayout ui) {
         long token = ui.token;
-        if (hud != null && hud.token == token) ui.move(hud.ticks);
+        if (hud != null && hud.token == token) ui.resume(hud);
         else if (ui.extended) send(12, token, null, 0);
         hud = ui;
     }
@@ -198,8 +199,8 @@ public final class ServerUi {
             if (pendingHud != null && pendingHud.token == token) pendingHud = null;
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
-        } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE) {
-            UiLayout ui = new UiLayout(token, in, op != 76, op == UiLayout.INTERACTIVE);
+        } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE || op == UiLayout.MODEL_UI) {
+            UiLayout ui = UiLayout.read(op, token, in);
             if (ui.hud) {
                 pendingHud = null;
                 if (!assetsReady(ui)) {
@@ -288,6 +289,11 @@ public final class ServerUi {
                 y = h - Mouse.getY() * h / game.displayHeight - 1;
         if (!hudPointer(x, y)) x = y = Integer.MIN_VALUE;
         UiRenderer.draw(hud, w, h, x, y);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void hidePreviewName(RenderLivingEvent.Specials.Pre<?> event) {
+        if (UiEntity.drawing()) event.setCanceled(true);
     }
 
     @SubscribeEvent

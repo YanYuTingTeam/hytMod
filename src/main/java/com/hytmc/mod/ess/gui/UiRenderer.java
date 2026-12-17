@@ -58,13 +58,14 @@ final class UiRenderer {
                     Gui.drawModalRectWithCustomSizedTexture(
                             p.x + (p.width - w) / 2, p.y + (p.height - h) / 2, 0, 0, w, h, w, h);
                 }
+                if (p.entity != null) p.entity.draw(p, view, mouseX, mouseY);
                 if (p.field != null) {
                     p.field.drawTextBox();
                     if (p.error != null) {
                         int x = p.x + (p.width - mc.fontRenderer.getStringWidth(p.error)) / 2;
                         mc.fontRenderer.drawString(p.error, x, p.y - mc.fontRenderer.FONT_HEIGHT - 4, 0xFFFF3333);
                     }
-                } else if (!p.displayText.isEmpty()) text(mc.fontRenderer, p);
+                } else if (!p.displayText.isEmpty()) text(mc.fontRenderer, p, ui.textTime(p));
             }
             if (tip) {
                 GlStateManager.translate(-view.left, -view.top, 0);
@@ -154,7 +155,7 @@ final class UiRenderer {
         return lines;
     }
 
-    private static void text(FontRenderer font, UiLayout.Part p) {
+    private static void text(FontRenderer font, UiLayout.Part p, int time) {
         int width = (int) (p.width / p.scale), height = (int) (p.height / p.scale);
         if (p.lines == null || p.unicode != font.getUnicodeFlag()) {
             p.lines = wrap(font, p, width, height);
@@ -170,10 +171,14 @@ final class UiRenderer {
             int step = p.extended ? 10 : 11;
             int free = height - p.lines.size() * step + (p.extended ? 1 : 3);
             int y = p.vertical.equals("top") ? 0 : p.vertical.equals("bottom") ? free : free / 2;
-            for (String line : p.lines) {
+            // 始终按全文计算折行与对齐, 只裁掉未出现的字, 让已显示的文字保持原位.
+            if (p.typing != null) p.typing.update(p.lines, time);
+            for (int i = 0; i < p.lines.size(); i++) {
+                String line = p.lines.get(i);
                 int spare = width - font.getStringWidth(line);
                 int x = p.align.equals("left") ? 0 : p.align.equals("right") ? spare : spare / 2;
-                font.drawString(line, x, y, p.textColor, p.shadow);
+                String shown = p.typing == null ? line : p.typing.line(i);
+                if (!shown.isEmpty()) font.drawString(shown, x, y, p.textColor, p.shadow);
                 y += step;
             }
         } finally {

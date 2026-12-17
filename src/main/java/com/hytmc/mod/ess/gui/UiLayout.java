@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 final class UiLayout {
-    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88;
+    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88, MODEL_UI = 89;
     final long token;
     final boolean hud;
     final int width, height, backdrop;
@@ -33,6 +33,15 @@ final class UiLayout {
     }
 
     UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive) {
+        this(token, in, extended, interactive, false);
+    }
+
+    static UiLayout read(int op, long token, PacketBuffer in) {
+        boolean enhanced = op == MODEL_UI;
+        return new UiLayout(token, in, op != 76, enhanced ? in.readBoolean() : op == INTERACTIVE, enhanced);
+    }
+
+    private UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive, boolean enhanced) {
         this.token = token;
         this.extended = extended;
         hud = in.readBoolean();
@@ -57,8 +66,10 @@ final class UiLayout {
             throw new IllegalArgumentException("Invalid UI");
         parts = new Part[count];
         Set<String> buttons = new HashSet<>();
+        int entities = 0;
         for (int i = 0; i < count; i++) {
-            Part p = new Part(in, extended);
+            Part p = new Part(in, extended, enhanced);
+            if (p.entity != null && ++entities > 16) throw new IllegalArgumentException("Too many UI entities");
             if ((!extended && (p.x + p.width > width || p.y + p.height > height))
                     || (p.button || p.input)
                             && ((!extended && hud)
@@ -134,7 +145,7 @@ final class UiLayout {
             hoverStart = now;
             if (next != null) {
                 if (!next.hoverName.isEmpty()) next.display(next.hoverName);
-                next.preview();
+                next.preview(ticks);
             }
         }
         return Math.max(0L, now - hoverStart);
@@ -146,10 +157,16 @@ final class UiLayout {
         move(prior.ticks);
         for (int i = 0; i < Math.min(parts.length, prior.parts.length); i++) {
             Part p = parts[i], old = prior.parts[i];
-            if (!p.button || !p.id.equals(old.id)) continue;
-            if (old.hoverTarget != null && old.hoverTarget.source == old) p.preview();
+            if (!p.id.equals(old.id)) continue;
+            if (p.entity != null && p.entity.sameAs(old.entity)) p.entity = old.entity;
+            if (!p.button) continue;
+            if (old.hoverTarget != null && old.hoverTarget.source == old) p.preview(old.hoverTarget.textStart);
             if (prior.hovered == old && visible(p)) hover(p, prior.hoverStart);
         }
+    }
+
+    int textTime(Part part) {
+        return ticks - (part.tab != 0 ? tabStart : part.textStart);
     }
 
     void readInputError(PacketBuffer in) {
@@ -265,20 +282,25 @@ final class UiLayout {
         float hoverScale = 1;
         String hoverName = "", hoverText, displayText;
         Part hoverTarget, source;
+        UiEntity entity;
+        UiTypewriter typing;
+        int textStart;
 
         void display(String value) {
+            if (displayText.equals(value)) return;
             displayText = value;
             lines = null;
         }
 
-        void preview() {
+        void preview(int now) {
             if (hoverTarget != null) {
+                if (!hoverTarget.displayText.equals(hoverText)) hoverTarget.textStart = now;
                 hoverTarget.source = this;
                 hoverTarget.display(hoverText);
             }
         }
 
-        Part(PacketBuffer in, boolean extended) {
+        Part(PacketBuffer in, boolean extended, boolean enhanced) {
             this.extended = extended;
             String type = in.readString(16);
             button = "button".equals(type);
@@ -303,7 +325,8 @@ final class UiLayout {
             wrap = !extended || in.readBoolean();
             maxString = extended ? in.readUnsignedShort() : 0;
             int count = extended ? in.readUnsignedByte() : 0;
-            if ((!input && !type.matches("texture|gif|color|button|label"))
+            boolean model = enhanced && "entity".equals(type);
+            if ((!input && !model && !type.matches("texture|gif|color|button|label"))
                     || (input && (maxString < 1 || maxString > 512 || count != 0))
                     || count > 32
                     || width > 16384
@@ -316,6 +339,8 @@ final class UiLayout {
                 throw new IllegalArgumentException("Invalid UI part");
             steps = new Step[count];
             for (int i = 0; i < count; i++) steps[i] = new Step(in);
+            if (model) entity = new UiEntity(in);
+            if (enhanced && label && in.readBoolean()) typing = new UiTypewriter(in);
         }
 
         private static String image(String path) {
