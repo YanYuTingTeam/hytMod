@@ -2,9 +2,12 @@ package com.hytmc.mod.ess.gui;
 
 import com.hytmc.mod.ess.AssetProtocol;
 import com.hytmc.mod.ess.player.nametag.PlateTextures;
+import com.netease.mc.pcmod.libs.util.Compat;
 import io.netty.buffer.Unpooled;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.audio.ISound;
+import net.minecraft.client.audio.PositionedSoundRecord;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiChat;
 import net.minecraft.client.gui.GuiScreen;
@@ -12,6 +15,7 @@ import net.minecraft.client.gui.GuiTextField;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.network.PacketBuffer;
+import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.client.event.GuiOpenEvent;
 import net.minecraftforge.client.event.GuiScreenEvent;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
@@ -27,6 +31,7 @@ import org.lwjgl.opengl.Display;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -164,7 +169,7 @@ public final class ServerUi {
         long token = in.readLong();
         if (op == 81) {
             if (token == world) keys.receive(in);
-        } else if (op == 82 || op == 83 || op == UiLayout.SELECT_TAB) {
+        } else if (op == 82 || op == 83 || op == UiLayout.SELECT_TAB || op == UiLayout.HOVER_CLICK) {
             // 更新必须落在最新的布局上, 包括同窗口重排后还在等待图片的布局.
             UiLayout ui =
                     pendingGui != null && pendingGui.token == token ? pendingGui
@@ -173,7 +178,9 @@ public final class ServerUi {
             if (ui != null) {
                 if (op == 82) ui.readSubmissions(in);
                 else if (op == UiLayout.SELECT_TAB) ui.readTab(in);
-                else ui.readInputError(in);
+                else if (op == UiLayout.HOVER_CLICK) {
+                    if (!in.isReadable()) ui.hoverClick = true;
+                } else ui.readInputError(in);
             }
         } else if (op == AssetProtocol.NEED) {
             int count = in.readInt();
@@ -307,6 +314,29 @@ public final class ServerUi {
         hudPressed[button] = true;
         event.setCanceled(true);
         click(hud, p, button);
+    }
+
+    // 1.8.9 的 random.click 与按下按钮是两个独立的音效事件. 1.12.2 改用 ui.button.click.
+    private static final Method LEGACY_CLICK = legacyClick();
+
+    private static Method legacyClick() {
+        if (Compat.isNewApi()) return null;
+        Method m = Compat.findMethod(PositionedSoundRecord.class, "func_147674_a", ResourceLocation.class, float.class);
+        return m != null ? m : Compat.findMethod(PositionedSoundRecord.class, "create", ResourceLocation.class, float.class);
+    }
+
+    static void playHoverSound() {
+        Minecraft mc = Minecraft.getMinecraft();
+        if (LEGACY_CLICK != null) {
+            try {
+                ISound sound = (ISound) LEGACY_CLICK.invoke(null, new ResourceLocation("random.click"), 1f);
+                mc.getSoundHandler().playSound(sound);
+                return;
+            } catch (ReflectiveOperationException ignored) {
+                // 未知映射下使用原版按钮音, 同样引用 random/click.ogg.
+            }
+        }
+        new GuiButton(0, 0, 0, "").playPressSound(mc.getSoundHandler());
     }
 
     private void click(UiLayout ui, UiLayout.Part p, int button) {

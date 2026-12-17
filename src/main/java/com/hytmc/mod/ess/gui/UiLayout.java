@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 final class UiLayout {
-    static final int INTERACTIVE = 86, SELECT_TAB = 87;
+    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88;
     final long token;
     final boolean hud;
     final int width, height, backdrop;
@@ -20,6 +20,7 @@ final class UiLayout {
     final int offsetX, offsetY, lifetime;
     int ticks;
     private int tab, tabStart;
+    boolean hoverClick;
     private Part hovered;
     private long hoverStart;
 
@@ -118,6 +119,11 @@ final class UiLayout {
 
     boolean visible(Part p) {
         return p.tab == 0 || p.tab == tab;
+    }
+
+    // 仅由真实绘制时的命中变化触发. 同一窗口重排恢复 hover 时不重播.
+    boolean entersAudibleButton(Part next) {
+        return hoverClick && next != null && next.button && next != hovered && visible(next);
     }
 
     // 按钮贴图和标题只在悬停时切换; 说明区域保留最后一次预览, 直到指向下一项.

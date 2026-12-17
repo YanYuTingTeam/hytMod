@@ -25,6 +25,7 @@ final class UiRenderer {
     static UiLayout.Part draw(UiLayout ui, int width, int height, int mouseX, int mouseY) {
         UiLayout.View view = ui.new View(width, height);
         UiLayout.Part hovered = view.hit(mouseX, mouseY);
+        if (ui.entersAudibleButton(hovered)) ServerUi.playHoverSound();
         long hoverTime = ui.hover(hovered, Minecraft.getSystemTime());
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
