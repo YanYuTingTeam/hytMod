@@ -25,6 +25,7 @@ final class UiRenderer {
     static UiLayout.Part draw(UiLayout ui, int width, int height, int mouseX, int mouseY) {
         UiLayout.View view = ui.new View(width, height);
         UiLayout.Part hovered = view.hit(mouseX, mouseY);
+        long hoverTime = ui.hover(hovered, Minecraft.getSystemTime());
         boolean depth = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
         boolean alpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
@@ -40,17 +41,21 @@ final class UiRenderer {
             GlStateManager.scale(view.scale, view.scale, 1);
             Minecraft mc = Minecraft.getMinecraft();
             for (UiLayout.Part p : ui.parts) {
+                if (!ui.visible(p)) continue;
                 int color = p == hovered ? p.hoverColor : p.color;
                 if (color >>> 24 != 0) Gui.drawRect(p.x, p.y, p.x + p.width, p.y + p.height, color);
-                ResourceLocation image = p == hovered ? PlateTextures.resolve(p.hoverPath) : null;
+                ResourceLocation image = p == hovered ? PlateTextures.resolve(p.hoverPath, hoverTime) : null;
                 if (image == null && !p.path.isEmpty()) image = PlateTextures.resolve(p.path);
                 if (image != null) {
                     GlStateManager.color(1, 1, 1, 1);
                     GlStateManager.enableBlend();
                     GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
                     mc.getTextureManager().bindTexture(image);
+                    // 仅放大贴图, 不扩大命中区或改变周围组件的布局.
+                    int w = p == hovered ? Math.round(p.width * p.hoverScale) : p.width;
+                    int h = p == hovered ? Math.round(p.height * p.hoverScale) : p.height;
                     Gui.drawModalRectWithCustomSizedTexture(
-                            p.x, p.y, 0, 0, p.width, p.height, p.width, p.height);
+                            p.x + (p.width - w) / 2, p.y + (p.height - h) / 2, 0, 0, w, h, w, h);
                 }
                 if (p.field != null) {
                     p.field.drawTextBox();
@@ -58,7 +63,7 @@ final class UiRenderer {
                         int x = p.x + (p.width - mc.fontRenderer.getStringWidth(p.error)) / 2;
                         mc.fontRenderer.drawString(p.error, x, p.y - mc.fontRenderer.FONT_HEIGHT - 4, 0xFFFF3333);
                     }
-                } else if (!p.text.isEmpty()) text(mc.fontRenderer, p);
+                } else if (!p.displayText.isEmpty()) text(mc.fontRenderer, p);
             }
             if (tip) {
                 GlStateManager.translate(-view.left, -view.top, 0);
@@ -129,7 +134,7 @@ final class UiRenderer {
         int limit = p.extended ? 64 : Math.min(32, (height + 2) / 11);
         List<String> lines = new ArrayList<>();
         // 1.8.9 原版字体会把全角左括号的 0x9c 字宽当成负数, 导致后续文字移出画面.
-        String text = Compat.isNewApi() ? p.text : p.text.replace('（', '(').replace('）', ')');
+        String text = Compat.isNewApi() ? p.displayText : p.displayText.replace('（', '(').replace('）', ')');
         for (String line : Glyphs.compact(text).split("\n", -1)) {
             if (lines.size() >= limit) break;
             if (!p.wrap) {

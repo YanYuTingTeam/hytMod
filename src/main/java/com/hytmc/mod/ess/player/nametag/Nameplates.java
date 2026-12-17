@@ -46,7 +46,21 @@ public final class Nameplates extends ModProxy {
     private static boolean enabled, equipment, showSelf, hideBehindWalls;
     private static final PlateDepth terrain = new PlateDepth();
     private static final List<Pending> pending = new ArrayList<>();
-    private static boolean collecting;
+    private static boolean collecting, waitForRenderLast;
+    private static int deferred, rendered;
+
+    // 同连接切世界可能从不出现 world == null 的绘制帧. 不复用上一场的深度附件或待绘制实体.
+    static void resetScene() {
+        collecting = waitForRenderLast = false;
+        pending.clear();
+        terrain.clear();
+        deferred = rendered = 0;
+    }
+
+    static String renderStatus() {
+        return "deferred=" + deferred + " rendered=" + rendered + " immediate=" + waitForRenderLast
+                + " gui=" + Minecraft.isGuiEnabled();
+    }
 
     @Override
     public void onFMLPreInit(FMLPreInitializationEvent event) {
@@ -88,7 +102,7 @@ public final class Nameplates extends ModProxy {
         collecting = false;
         pending.clear();
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc.world == null || mc.player == null || !OpenGlHelper.isFramebufferEnabled()) return;
+        if (waitForRenderLast || mc.world == null || mc.player == null || !OpenGlHelper.isFramebufferEnabled()) return;
         if (mc.world.playerEntities.size() <= 1
                 && !(enabled && showSelf && mc.gameSettings.thirdPersonView != 0
                         && TagChannel.TAGS.containsKey(mc.player.getName()))) return;
@@ -103,12 +117,14 @@ public final class Nameplates extends ModProxy {
         AbstractClientPlayer player = (AbstractClientPlayer) entity;
         if (player.world != Minecraft.getMinecraft().world) return false;
         pending.add(new Pending((RenderPlayer) renderer, player, x, y, z));
+        deferred++;
         return true;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void drawPending(RenderWorldLastEvent event) {
         collecting = false;
+        waitForRenderLast = false;
         if (pending.isEmpty()) return;
         Minecraft mc = Minecraft.getMinecraft();
         boolean lighting = GL11.glIsEnabled(GL11.GL_LIGHTING);
@@ -131,6 +147,8 @@ public final class Nameplates extends ModProxy {
     public void endFrame(TickEvent.RenderTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
         collecting = false;
+        // 若这一帧没有收到 RenderWorldLast, 下一帧先走原版调用位置, 不再逐帧吞掉整批名字.
+        if (!pending.isEmpty()) waitForRenderLast = true;
         pending.clear();
         if (Minecraft.getMinecraft().world == null) terrain.clear();
     }
@@ -177,6 +195,7 @@ public final class Nameplates extends ModProxy {
         if (!enabled && !equipment) return false;
         AbstractClientPlayer p = (AbstractClientPlayer) entity;
         if (Compat.isNewApi() && p.getTags().contains("cancelRenderName")) return true;
+        rendered++;
         Minecraft mc = Minecraft.getMinecraft();
         Tag tag = enabled ? TagChannel.tag(p) : null;
         Tag.Display display = tag == null ? null : tag.display;

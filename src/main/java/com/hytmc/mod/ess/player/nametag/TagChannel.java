@@ -2,6 +2,7 @@ package com.hytmc.mod.ess.player.nametag;
 
 import com.hytmc.mod.ess.AssetProtocol;
 import com.hytmc.mod.ess.gui.ServerUi;
+import com.netease.mc.pcmod.libs.log.Logger;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -32,9 +33,10 @@ public final class TagChannel {
         Tag tag = TAGS.get(player.getName());
         return tag != null ? tag : TAGS.get(player.getUniqueID().toString());
     }
+    private final TagSync sync = new TagSync();
     private WorldClient world;
+    private NetworkManager connection;
     private int ticks;
-    private boolean ready;
     private final boolean tags;
     private final ServerUi ui;
     private final Minecraft mc = Minecraft.getMinecraft();
@@ -62,12 +64,14 @@ public final class TagChannel {
         payload.getBytes(payload.readerIndex(), data);
         mc.addScheduledTask(
                 () -> {
-                    if (mc.getConnection() == null
+                    if (mc.world == null || mc.getConnection() == null
                             || mc.getConnection().getNetworkManager() != manager) return;
+                    // Respawn 和新世界的 78/NEED 可能在同一帧到达, 在写入之前完成旧世界清理.
+                    enterWorld(mc.world, manager);
                     if (ASSET.equals(channel)) {
                         if (data.length == 5
                                 && "ready".equals(new String(data, StandardCharsets.US_ASCII)))
-                            ready = true;
+                            sync.ready();
                         else if (AssetProtocol.isNeed(data)) {
                             // 名牌资源协商: 已缓存(内存或 YanYuTing/assets)则直接读取, 只回报缺少的.
                             if (!tags) return;
@@ -100,7 +104,10 @@ public final class TagChannel {
                         Tag tag = TAGS.getOrDefault(name, new Tag());
                         tag.set(type, value);
                         if (tag.empty()) TAGS.remove(name);
-                        else TAGS.put(name, tag);
+                        else {
+                            TAGS.put(name, tag);
+                            if (op == 78) sync.received();
+                        }
                     } catch (RuntimeException ignored) {
                         /* Never disconnect on an unrelated or malformed message. */
                     } finally {
@@ -109,32 +116,40 @@ public final class TagChannel {
                 });
     }
 
+    private void enterWorld(WorldClient next, NetworkManager manager) {
+        if (world == next && connection == manager) return;
+        world = next;
+        connection = manager;
+        ticks = 0;
+        sync.reset();
+        if (ui != null) ui.clear();
+        TAGS.clear();
+        PlateTextures.clear();
+        PlateFonts.clear();
+        Nameplates.resetScene();
+    }
+
     @SubscribeEvent
     public void tick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
-        if (mc.world != world) {
-            world = mc.world;
-            ticks = 0;
-            ready = false;
-            if (ui != null) ui.clear();
-            TAGS.clear();
-            PlateTextures.clear();
-            PlateFonts.clear();
-        }
-        if (world == null || mc.getConnection() == null || mc.player == null) return;
+        NetworkManager manager = mc.world == null || mc.getConnection() == null
+                ? null : mc.getConnection().getNetworkManager();
+        enterWorld(mc.world, manager);
+        if (world == null || manager == null || mc.player == null) return;
         ticks++;
         // Vanilla servers may not advertise Forge channels. Explicitly subscribe before asking for
         // the table.
-        if (ticks == 5 || ticks == 30) {
-            if (ticks == 5)
-                send(
-                        "REGISTER",
-                        (tags ? UPDATE + "\0" : "")
-                                + ASSET
-                                + (ui == null ? "" : "\0" + ServerUi.CHANNEL));
-            if (tags && !ready) send(ASSET, "hello");
-            if (ui != null) ui.hello();
+        if (ticks == 5)
+            send("REGISTER", (tags ? UPDATE + "\0" : "") + ASSET
+                    + (ui == null ? "" : "\0" + ServerUi.CHANNEL));
+        if (tags && mc.playerController != null) {
+            if (sync.tick(mc.player, mc.playerController.isSpectator())) Nameplates.resetScene();
+            if (sync.request()) send(ASSET, "hello");
+            if (sync.report())
+                Logger.info("[ess/Nameplates] {} tags={} players={} {}", sync.status(),
+                        TAGS.size(), world.playerEntities.size(), Nameplates.renderStatus());
         }
+        if (ui != null && (ticks == 5 || ticks == 30)) ui.hello();
         if (ui != null) ui.tick(ticks);
         if (ticks % 5 == 0) PlateTextures.requestNext();
     }

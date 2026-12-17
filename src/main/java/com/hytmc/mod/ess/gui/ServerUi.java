@@ -164,14 +164,15 @@ public final class ServerUi {
         long token = in.readLong();
         if (op == 81) {
             if (token == world) keys.receive(in);
-        } else if (op == 82 || op == 83) {
-            // 界面在等待图片时, 提交字段表和输入提示同样要先记到挂起的布局上.
+        } else if (op == 82 || op == 83 || op == UiLayout.SELECT_TAB) {
+            // 更新必须落在最新的布局上, 包括同窗口重排后还在等待图片的布局.
             UiLayout ui =
-                    active != null && game.currentScreen == active && active.ui.token == token
-                            ? active.ui
-                            : pendingGui != null && pendingGui.token == token ? pendingGui : null;
+                    pendingGui != null && pendingGui.token == token ? pendingGui
+                            : active != null && game.currentScreen == active && active.ui.token == token
+                                    ? active.ui : null;
             if (ui != null) {
                 if (op == 82) ui.readSubmissions(in);
+                else if (op == UiLayout.SELECT_TAB) ui.readTab(in);
                 else ui.readInputError(in);
             }
         } else if (op == AssetProtocol.NEED) {
@@ -190,9 +191,10 @@ public final class ServerUi {
             if (pendingHud != null && pendingHud.token == token) pendingHud = null;
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
-        } else if (op == 76 || op == 80) {
-            UiLayout ui = new UiLayout(token, in, op == 80);
+        } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE) {
+            UiLayout ui = new UiLayout(token, in, op != 76, op == UiLayout.INTERACTIVE);
             if (ui.hud) {
+                pendingHud = null;
                 if (!assetsReady(ui)) {
                     pendingHud = ui;
                     pendingTicks = 0;
@@ -202,6 +204,7 @@ public final class ServerUi {
                 showHud(ui);
                 return;
             }
+            pendingGui = null;
             if (!assetsReady(ui)) {
                 pendingGui = ui;
                 pendingTicks = 0;
@@ -315,6 +318,7 @@ public final class ServerUi {
 
     static PacketBuffer clickPacket(UiLayout ui, UiLayout.Part p, int mouse,
                                     Function<UiLayout.Part, String> read) {
+        if (!ui.visible(p)) return null;
         UiLayout.Part[] fields = mouse == 0 ? p.leftInputs : p.rightInputs;
         if (fields == null) return packet(13, ui.token, p.id, mouse);
         PacketBuffer data = packet(16, ui.token, p.id, mouse);
@@ -363,7 +367,7 @@ public final class ServerUi {
         }
 
         void layout(UiLayout next) {
-            if (ui != null) next.move(ui.ticks);
+            if (ui != null) next.resume(ui);
             int id = 0;
             for (UiLayout.Part p : next.parts) {
                 if (!p.input) continue;
@@ -414,6 +418,7 @@ public final class ServerUi {
 
         @Override
         public void drawScreen(int mouseX, int mouseY, float partialTicks) {
+            ui.interpolateTab(partialTicks);
             UiLayout.Part p = UiRenderer.draw(ui, width, height, mouseX, mouseY);
             if (p != null && !p.tip.isEmpty())
                 drawHoveringText(Arrays.asList(p.tip.split("\n")), mouseX, mouseY);
@@ -433,6 +438,7 @@ public final class ServerUi {
         public void onGuiClosed() {
             if (active == this) {
                 active = null;
+                if (pendingGui != null && pendingGui.token == ui.token) pendingGui = null;
                 send(11, ui.token, null, 0);
             }
         }

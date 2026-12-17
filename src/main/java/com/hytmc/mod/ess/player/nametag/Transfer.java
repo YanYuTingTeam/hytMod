@@ -6,6 +6,7 @@ import java.security.*;
 
 /** Each request has exactly one contiguous stream. Never allocate from an unsolicited frame. */
 final class Transfer {
+    static final int MAX_FILE = 2 * 1024 * 1024;
     final String hash;
     final long started = System.nanoTime();
     private byte[] bytes;
@@ -22,7 +23,7 @@ final class Transfer {
         ByteBuffer b = ByteBuffer.wrap(packet);
         b.position(64);
         int size = b.getInt(), offset = b.getInt();
-        if (offset != pos || size <= 0 || size > 1048576 || b.remaining() > size - pos) return null;
+        if (offset != pos || size <= 0 || size > MAX_FILE || b.remaining() > size - pos) return null;
         if (bytes == null) bytes = new byte[size];
         if (size != bytes.length) return null;
         int n = b.remaining();

@@ -9,20 +9,29 @@ import java.util.List;
 import java.util.Set;
 
 final class UiLayout {
+    static final int INTERACTIVE = 86, SELECT_TAB = 87;
     final long token;
     final boolean hud;
     final int width, height, backdrop;
     final String anchor;
     final Part[] parts;
+    private final Set<String> assets = new HashSet<>();
     final boolean extended, closable;
     final int offsetX, offsetY, lifetime;
     int ticks;
+    private int tab, tabStart;
+    private Part hovered;
+    private long hoverStart;
 
     UiLayout(long token, PacketBuffer in) {
         this(token, in, false);
     }
 
     UiLayout(long token, PacketBuffer in, boolean extended) {
+        this(token, in, extended, false);
+    }
+
+    UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive) {
         this.token = token;
         this.extended = extended;
         hud = in.readBoolean();
@@ -57,9 +66,84 @@ final class UiLayout {
                                     || !buttons.add(p.id)))
                 throw new IllegalArgumentException("Invalid UI part");
             parts[i] = p;
+            if (p.path.startsWith("fakegerm:")) assets.add(p.path.substring(9));
+            if (p.hoverPath.startsWith("fakegerm:")) assets.add(p.hoverPath.substring(9));
         }
+        if (interactive) readInteractions(in);
         if (in.isReadable()) throw new IllegalArgumentException("Trailing UI data");
         move(0);
+    }
+
+    private void readInteractions(PacketBuffer in) {
+        if (!extended || hud) throw new IllegalArgumentException("Invalid interactive UI");
+        tab = in.readUnsignedByte();
+        for (Part p : parts) {
+            p.tab = in.readUnsignedByte();
+            if (p.tab > parts.length || (p.tab != 0 && p.input))
+                throw new IllegalArgumentException("Invalid UI tab");
+            if (!p.button) continue;
+            p.hoverScale = in.readFloat();
+            if (!(p.hoverScale >= 1 && p.hoverScale <= 2))
+                throw new IllegalArgumentException("Invalid UI hover scale");
+            p.hoverName = in.readString(512);
+            int target = in.readUnsignedByte();
+            if (target == 0) continue;
+            if (target > parts.length || !parts[target - 1].label)
+                throw new IllegalArgumentException("Invalid UI hover target");
+            p.hoverTarget = parts[target - 1];
+            p.hoverText = in.readString(512);
+        }
+        for (Part p : parts)
+            if (p.hoverTarget != null && p.hoverTarget.tab != 0)
+                throw new IllegalArgumentException("Hidden UI hover target");
+        checkTab(tab);
+    }
+
+    private void checkTab(int next) {
+        if (next == 0) return;
+        for (Part p : parts) if (p.tab == next) return;
+        throw new IllegalArgumentException("Unknown UI tab");
+    }
+
+    void readTab(PacketBuffer in) {
+        int next = in.readUnsignedByte();
+        if (in.isReadable()) throw new IllegalArgumentException("Trailing UI tab data");
+        checkTab(next);
+        if (next == tab) return;
+        tab = next;
+        tabStart = ticks;
+        if (hovered != null && !visible(hovered)) hover(null, 0);
+        move(ticks);
+    }
+
+    boolean visible(Part p) {
+        return p.tab == 0 || p.tab == tab;
+    }
+
+    // 按钮贴图和标题只在悬停时切换; 说明区域保留最后一次预览, 直到指向下一项.
+    long hover(Part next, long now) {
+        if (hovered != next) {
+            if (hovered != null && !hovered.hoverName.isEmpty()) hovered.display(hovered.text);
+            hovered = next;
+            hoverStart = now;
+            if (next != null) {
+                if (!next.hoverName.isEmpty()) next.display(next.hoverName);
+                next.preview();
+            }
+        }
+        return Math.max(0L, now - hoverStart);
+    }
+
+    // 同一窗口的尺寸/变量更新不重播入场动画, 说明改用新布局中已经替换过变量的文字.
+    void resume(UiLayout prior) {
+        tabStart = tab == prior.tab ? prior.tabStart : prior.ticks;
+        move(prior.ticks);
+        for (int i = 0; i < Math.min(parts.length, prior.parts.length); i++) {
+            Part p = parts[i], old = prior.parts[i];
+            if (!p.button || !p.id.equals(old.id)) continue;
+            if (old.hoverTarget != null && old.hoverTarget.source == old) p.preview();
+            if (prior.hovered == old && visible(p)) hover(p, prior.hoverStart);
+        }
     }
 
     void readInputError(PacketBuffer in) {
@@ -104,29 +188,33 @@ final class UiLayout {
 
     /** 该布局引用的服务端图片 (fakegerm:<sha256>) 哈希, 用于打开前预加载. */
     Set<String> assets() {
-        Set<String> hashes = new HashSet<>();
-        for (Part p : parts) {
-            if (p.path.startsWith("fakegerm:")) hashes.add(p.path.substring(9));
-            if (p.hoverPath.startsWith("fakegerm:")) hashes.add(p.hoverPath.substring(9));
-        }
-        return hashes;
+        return assets;
     }
 
-    void move(int tick) {
-        ticks = tick;
-        for (Part p : parts) {
-            for (Step step : p.steps) {
-                if (tick >= step.start + step.time) {
-                    p.x = step.x2;
-                    p.y = step.y2;
-                    continue;
-                }
-                double t = tick <= step.start ? 0 : (double) (tick - step.start) / step.time;
-                double n = EasingFunc.apply(t, step.easing, step.args);
-                p.x = (int) Math.round(step.x1 + (step.x2 - step.x1) * n);
-                p.y = (int) Math.round(step.y1 + (step.y2 - step.y1) * n);
-                break;
+    void move(int time) {
+        ticks = time;
+        for (Part p : parts) if (visible(p)) move(p, p.tab == 0 ? time : time - tabStart);
+    }
+
+    // 分组滑出通常只有几个 tick, 渲染帧间也要更新位置. 点击检测沿用最后一次绘制的坐标.
+    void interpolateTab(float partialTicks) {
+        if (tab == 0) return;
+        for (Part p : parts)
+            if (p.tab == tab && p.steps.length > 0) move(p, ticks - tabStart + partialTicks);
+    }
+
+    private static void move(Part p, double tick) {
+        for (Step step : p.steps) {
+            if (tick >= step.start + step.time) {
+                p.x = step.x2;
+                p.y = step.y2;
+                continue;
             }
+            double t = tick <= step.start ? 0 : (tick - step.start) / step.time;
+            double n = EasingFunc.apply(t, step.easing, step.args);
+            p.x = (int) Math.round(step.x1 + (step.x2 - step.x1) * n);
+            p.y = (int) Math.round(step.y1 + (step.y2 - step.y1) * n);
+            break;
         }
     }
 
@@ -159,7 +247,7 @@ final class UiLayout {
         int x, y;
         final int width, height, color, hoverColor, textColor, maxString;
         final float scale;
-        final boolean shadow, button, input, wrap, extended;
+        final boolean shadow, button, input, label, wrap, extended;
         final String vertical;
         final Step[] steps;
         GuiTextField field;
@@ -167,11 +255,28 @@ final class UiLayout {
         Part[] leftInputs, rightInputs;
         List<String> lines;
         boolean unicode;
+        int tab;
+        float hoverScale = 1;
+        String hoverName = "", hoverText, displayText;
+        Part hoverTarget, source;
+
+        void display(String value) {
+            displayText = value;
+            lines = null;
+        }
+
+        void preview() {
+            if (hoverTarget != null) {
+                hoverTarget.source = this;
+                hoverTarget.display(hoverText);
+            }
+        }
 
         Part(PacketBuffer in, boolean extended) {
             this.extended = extended;
             String type = in.readString(16);
             button = "button".equals(type);
+            label = "label".equals(type);
             input = extended && "input".equals(type);
             id = in.readString(64);
             x = extended ? in.readShort() : in.readUnsignedShort();
@@ -184,7 +289,7 @@ final class UiLayout {
             scale = in.readFloat();
             shadow = in.readBoolean();
             align = in.readString(8);
-            text = in.readString(512);
+            displayText = text = in.readString(512);
             tip = in.readString(256);
             path = image(in.readString(256));
             hoverPath = image(in.readString(256));
@@ -244,6 +349,8 @@ final class UiLayout {
             Part hint = null;
             for (int i = parts.length - 1; i >= 0; i--) {
                 Part p = parts[i];
+                if (!visible(p)) continue;
+                if (p.tab != 0 && p.steps.length > 0 && ticks - tabStart < p.steps[0].start) continue;
                 if (x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.height) continue;
                 if (p.button || p.input) return p;
                 if (hint == null && !p.tip.isEmpty()) {

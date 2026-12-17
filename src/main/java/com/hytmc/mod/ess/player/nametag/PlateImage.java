@@ -13,6 +13,9 @@ import javax.imageio.stream.MemoryCacheImageInputStream;
 
 /** Decode a bounded PNG or animated GIF, compositing partial frames and disposal operations. */
 final class PlateImage {
+    // 允许 4K 背景和 280x236、137 帧的悬停 GIF. 单文件解码上限独立于纹理缓存预算.
+    static final int MAX_WIDTH = 4096, MAX_HEIGHT = 4096, MAX_PIXELS = 10 * 1024 * 1024;
+    static final int MAX_FRAMES = 160;
     final List<BufferedImage> frames = new ArrayList<>();
     final List<Integer> ends = new ArrayList<>();
     int duration, pixels;
@@ -53,13 +56,13 @@ final class PlateImage {
                     w = num(screen, "logicalScreenWidth", w);
                     h = num(screen, "logicalScreenHeight", h);
                 }
-                if (w <= 0 || h <= 0 || w > 2048 || h > 1024)
+                if (w <= 0 || h <= 0 || w > MAX_WIDTH || h > MAX_HEIGHT)
                     throw new IOException("Invalid image size");
                 PlateImage result = new PlateImage();
-                BufferedImage canvas = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
                 int count = gif ? r.getNumImages(true) : 1;
-                if (count < 1 || count > 100 || (long) w * h * count > 4194304)
+                if (count < 1 || count > MAX_FRAMES || (long) w * h * count > MAX_PIXELS)
                     throw new IOException("Too many frame pixels");
+                BufferedImage canvas = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
                 for (int i = 0; i < count; i++) {
                     if (r.getWidth(i) > w || r.getHeight(i) > h)
                         throw new IOException("Oversize frame");

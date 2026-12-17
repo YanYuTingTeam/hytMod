@@ -31,7 +31,7 @@ final class AssetDiskCache {
         if (!Files.isRegularFile(file)) return null;
         try {
             long size = Files.size(file);
-            if (size <= 0L || size > 1048576L) throw new IOException("Invalid size");
+            if (size <= 0L || size > Transfer.MAX_FILE) throw new IOException("Invalid size");
             byte[] bytes = Files.readAllBytes(file);
             if (!hash.equals(hex(bytes))) {
                 Files.deleteIfExists(file);
@@ -46,7 +46,7 @@ final class AssetDiskCache {
 
     /** 保存一张校验过的图片到永久缓存. 文件名必须等于内容 SHA-256, 写入失败不影响本次显示. */
     void store(String hash, byte[] bytes) {
-        if (!valid(hash) || bytes == null || bytes.length == 0 || bytes.length > 1048576L) return;
+        if (!valid(hash) || bytes == null || bytes.length == 0 || bytes.length > Transfer.MAX_FILE) return;
         if (!hash.equals(hex(bytes))) return;
         try {
             Files.createDirectories(dir);

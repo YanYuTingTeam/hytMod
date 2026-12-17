@@ -19,6 +19,8 @@ import java.util.concurrent.*;
  */
 public final class PlateTextures {
     private static final Minecraft MC = Minecraft.getMinecraft();
+    // 六张悬停 GIF 连同全屏背景约 3500 万帧像素, 不能在等待预载完成时互相淘汰.
+    private static final int CACHE_PIXELS = 40 * 1024 * 1024;
     private static final Map<String, PlateTextures> CACHE = new LinkedHashMap<>(32, .75f, true);
     private static final Set<String> QUEUE = new LinkedHashSet<>();
     // 已通过 NEED 列表上报给服务端、等待对方推送的缺失资源.
@@ -35,7 +37,7 @@ public final class PlateTextures {
     private static AssetDiskCache disk;
     private static Transfer active;
     private static int pixels;
-    private static int decoding;
+    private static final Set<String> DECODING = new HashSet<>();
     private static int generation;
     private final PlateImage data;
     private final DynamicTexture texture;
@@ -49,8 +51,8 @@ public final class PlateTextures {
         MC.getTextureManager().loadTexture(location, texture);
     }
 
-    private ResourceLocation current() {
-        int now = data.index(Minecraft.getSystemTime());
+    private ResourceLocation current(long time) {
+        int now = data.index(time);
         if (now != frame) {
             BufferedImage image = data.frames.get(now);
             image.getRGB(
@@ -93,7 +95,7 @@ public final class PlateTextures {
     public static List<String> missing(Collection<String> hashes) {
         List<String> missing = new ArrayList<>();
         for (String hash : hashes) {
-            if (!AssetProtocol.isHash(hash)) continue;
+            if (!AssetProtocol.isHash(hash) || DECODING.contains(hash)) continue;
             if (cached(hash)) request(hash);
             else missing.add(hash);
         }
@@ -110,12 +112,17 @@ public final class PlateTextures {
     /** 预加载一份资源: 已缓存则忽略, 否则排队(先查本地缓存, 再请求服务端). */
     public static void request(String hash) {
         if (!AssetProtocol.isHash(hash)) return;
-        if (CACHE.containsKey(hash) || EXPECTED.contains(hash)) return;
+        if (CACHE.containsKey(hash) || EXPECTED.contains(hash) || DECODING.contains(hash)) return;
         if (active != null && active.hash.equals(hash)) return;
         if (QUEUE.size() < 128 && ATTEMPTS.getOrDefault(hash, 0) < 3) QUEUE.add(hash);
     }
 
     public static ResourceLocation resolve(String path) {
+        return resolve(path, Minecraft.getSystemTime());
+    }
+
+    /** 按给定播放时间取帧, 悬停时从进入该按钮的时刻开始计时. */
+    public static ResourceLocation resolve(String path, long time) {
         if (path.isEmpty()) return null;
         if (!path.startsWith("fakegerm:")) {
             if (!path.endsWith(".png") || path.contains("..") || path.startsWith("/")) return null;
@@ -125,19 +132,19 @@ public final class PlateTextures {
         }
         String hash = path.substring(9);
         PlateTextures texture = CACHE.get(hash);
-        if (texture != null) return texture.current();
+        if (texture != null) return texture.current(time);
         request(hash);
         return null;
     }
 
     static void requestNext() {
-        if (decoding > 0) return;
+        if (!DECODING.isEmpty()) return;
         if (active != null && System.nanoTime() - active.started > 5000000000L) active = null;
         if (active != null) return;
         while (!QUEUE.isEmpty()) {
             String hash = QUEUE.iterator().next();
             QUEUE.remove(hash);
-            if (CACHE.containsKey(hash)) continue;
+            if (CACHE.containsKey(hash) || EXPECTED.contains(hash) || failed(hash)) continue;
             if (loadDisk(hash)) return;
             active = new Transfer(hash);
             ATTEMPTS.merge(hash, 1, Integer::sum);
@@ -151,7 +158,7 @@ public final class PlateTextures {
         final AssetDiskCache cache = disk;
         if (cache == null || !cache.has(hash)) return false;
         final int gen = generation;
-        decoding++;
+        DECODING.add(hash);
         CompletableFuture.supplyAsync(
                         () -> {
                             byte[] bytes = cache.load(hash);
@@ -168,13 +175,15 @@ public final class PlateTextures {
                         (decoded, err) ->
                                 MC.addScheduledTask(
                                         () -> {
-                                            decoding--;
                                             if (gen != generation) return;
+                                            DECODING.remove(hash);
                                             if (decoded == null) {
                                                 request(hash);
                                                 return;
                                             }
                                             put(hash, decoded);
+                                            // 已经在磁盘上的多张菜单贴图不必每张再等 5 tick.
+                                            requestNext();
                                         }));
         return true;
     }
@@ -210,7 +219,7 @@ public final class PlateTextures {
 
     private static void decode(final String hash, final byte[] bytes) {
         final int gen = generation;
-        decoding++;
+        if (!DECODING.add(hash)) return;
         CompletableFuture.supplyAsync(
                         () -> {
                             try {
@@ -227,8 +236,8 @@ public final class PlateTextures {
                         (decoded, err) ->
                                 MC.addScheduledTask(
                                         () -> {
-                                            decoding--;
                                             if (gen != generation) return;
+                                            DECODING.remove(hash);
                                             if (err != null) {
                                                 ATTEMPTS.put(hash, 3);
                                                 return;
@@ -238,8 +247,9 @@ public final class PlateTextures {
     }
 
     private static void put(String hash, PlateImage decoded) {
+        if (CACHE.containsKey(hash)) return;
         while (!CACHE.isEmpty()
-                && (pixels + decoded.pixels > 8388608 || CACHE.size() >= 64)) {
+                && (pixels + decoded.pixels > CACHE_PIXELS || CACHE.size() >= 64)) {
             PlateTextures old = CACHE.remove(CACHE.keySet().iterator().next());
             pixels -= old.data.pixels;
             MC.getTextureManager().deleteTexture(old.location);
@@ -255,6 +265,7 @@ public final class PlateTextures {
         generation++;
         active = null;
         QUEUE.clear();
+        DECODING.clear();
         EXPECTED.clear();
         INCOMING.clear();
         ATTEMPTS.clear();
