@@ -102,6 +102,16 @@ final class UiLayout {
         }
     }
 
+    /** 该布局引用的服务端图片 (fakegerm:<sha256>) 哈希, 用于打开前预加载. */
+    Set<String> assets() {
+        Set<String> hashes = new HashSet<>();
+        for (Part p : parts) {
+            if (p.path.startsWith("fakegerm:")) hashes.add(p.path.substring(9));
+            if (p.hoverPath.startsWith("fakegerm:")) hashes.add(p.hoverPath.substring(9));
+        }
+        return hashes;
+    }
+
     void move(int tick) {
         ticks = tick;
         for (Part p : parts) {

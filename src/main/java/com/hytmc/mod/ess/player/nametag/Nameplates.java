@@ -51,6 +51,7 @@ public final class Nameplates extends ModProxy {
     @Override
     public void onFMLPreInit(FMLPreInitializationEvent event) {
         super.onFMLPreInit(event);
+        PlateTextures.setCacheDir(configDir.toPath().resolve("hytMod-assets"));
         Configuration cfg = new Configuration(new File(configDir, "hytMod-appearance.cfg"));
         cfg.load();
         JointPlayer.enabled = cfg.getBoolean("jointSneak", "appearance", true, "启用第三人称下蹲动作");

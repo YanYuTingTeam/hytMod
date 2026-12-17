@@ -1,5 +1,6 @@
 package com.hytmc.mod.ess.gui;
 
+import com.hytmc.mod.ess.player.nametag.PlateTextures;
 import io.netty.buffer.Unpooled;
 
 import net.minecraft.client.Minecraft;
@@ -44,6 +45,9 @@ public final class ServerUi {
             (token, index, state) -> send(15, token, null, (index << 8) | state));
     private UiLayout hud;
     private Screen active;
+    // 资源未下载完的界面先挂起, 全部就绪或失败后再真正显示.
+    private UiLayout pendingGui, pendingHud;
+    private int pendingTicks;
     private long world;
     private int screenW, screenH;
 
@@ -68,6 +72,7 @@ public final class ServerUi {
         if (ticks % 5 == 0) size(false);
         keys.tick(playing(), ticks);
         if (active != null) active.ui.move(active.ui.ticks + 1);
+        tickPending();
         if (hud == null) return;
         hud.move(hud.ticks + 1);
         if (hud.lifetime > 0 && hud.ticks >= hud.lifetime) {
@@ -81,7 +86,68 @@ public final class ServerUi {
         keys.clear();
         Arrays.fill(hudPressed, false);
         hud = null;
+        pendingGui = null;
+        pendingHud = null;
+        pendingTicks = 0;
         dismiss();
+    }
+
+    private void tickPending() {
+        if (pendingGui == null && pendingHud == null) return;
+        pendingTicks++;
+        if (pendingGui != null) {
+            if (assetsReady(pendingGui) || pendingTicks > 400) {
+                UiLayout ui = pendingGui;
+                pendingGui = null;
+                showGui(ui);
+            } else preload(pendingGui);
+        }
+        if (pendingHud != null) {
+            if (assetsReady(pendingHud) || pendingTicks > 400) {
+                UiLayout ui = pendingHud;
+                pendingHud = null;
+                showHud(ui);
+            } else preload(pendingHud);
+        }
+    }
+
+    /** 所有服务端图片都已在内存中, 或重试多次已判定失败. */
+    private static boolean assetsReady(UiLayout ui) {
+        for (String hash : ui.assets())
+            if (!PlateTextures.loaded(hash) && !PlateTextures.failed(hash)) return false;
+        return true;
+    }
+
+    private static void preload(UiLayout ui) {
+        for (String hash : ui.assets()) PlateTextures.request(hash);
+    }
+
+    private void showHud(UiLayout ui) {
+        long token = ui.token;
+        if (hud != null && hud.token == token) ui.move(hud.ticks);
+        else if (ui.extended) send(12, token, null, 0);
+        hud = ui;
+    }
+
+    private void showGui(UiLayout ui) {
+        long token = ui.token;
+        if (active != null && active.ui.token == token && game.currentScreen == active) {
+            active.layout(ui);
+            return;
+        }
+        if (game.currentScreen instanceof GuiContainer) game.player.closeScreen();
+        if (game.currentScreen != null
+                && !isChat(game.currentScreen)
+                && game.currentScreen != active) {
+            send(11, token, null, 0);
+            return;
+        }
+        active = new Screen(ui);
+        game.displayGuiScreen(active);
+        if (game.currentScreen != active) {
+            active = null;
+            send(11, token, null, 0);
+        } else if (ui.extended) send(12, token, null, 0);
     }
 
     private void dismiss() {
@@ -97,38 +163,39 @@ public final class ServerUi {
         if (op == 81) {
             if (token == world) keys.receive(in);
         } else if (op == 82 || op == 83) {
-            if (active != null && game.currentScreen == active && active.ui.token == token) {
-                if (op == 82) active.ui.readSubmissions(in);
-                else active.ui.readInputError(in);
+            // 界面在等待图片时, 提交字段表和输入提示同样要先记到挂起的布局上.
+            UiLayout ui =
+                    active != null && game.currentScreen == active && active.ui.token == token
+                            ? active.ui
+                            : pendingGui != null && pendingGui.token == token ? pendingGui : null;
+            if (ui != null) {
+                if (op == 82) ui.readSubmissions(in);
+                else ui.readInputError(in);
             }
         } else if (op == 77 && !in.isReadable()) {
+            if (pendingGui != null && pendingGui.token == token) pendingGui = null;
+            if (pendingHud != null && pendingHud.token == token) pendingHud = null;
             if (active != null && active.ui.token == token) dismiss();
             if (hud != null && hud.token == token) hud = null;
         } else if (op == 76 || op == 80) {
             UiLayout ui = new UiLayout(token, in, op == 80);
             if (ui.hud) {
-                if (hud != null && hud.token == token) ui.move(hud.ticks);
-                else if (ui.extended) send(12, token, null, 0);
-                hud = ui;
+                if (!assetsReady(ui)) {
+                    pendingHud = ui;
+                    pendingTicks = 0;
+                    preload(ui);
+                    return;
+                }
+                showHud(ui);
                 return;
             }
-            if (active != null && active.ui.token == token && game.currentScreen == active) {
-                active.layout(ui);
+            if (!assetsReady(ui)) {
+                pendingGui = ui;
+                pendingTicks = 0;
+                preload(ui);
                 return;
             }
-            if (game.currentScreen instanceof GuiContainer) game.player.closeScreen();
-            if (game.currentScreen != null
-                    && !isChat(game.currentScreen)
-                    && game.currentScreen != active) {
-                send(11, token, null, 0);
-                return;
-            }
-            active = new Screen(ui);
-            game.displayGuiScreen(active);
-            if (game.currentScreen != active) {
-                active = null;
-                send(11, token, null, 0);
-            } else if (ui.extended) send(12, token, null, 0);
+            showGui(ui);
         }
     }
 
