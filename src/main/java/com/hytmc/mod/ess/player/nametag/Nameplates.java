@@ -51,7 +51,9 @@ public final class Nameplates extends ModProxy {
     @Override
     public void onFMLPreInit(FMLPreInitializationEvent event) {
         super.onFMLPreInit(event);
-        PlateTextures.setCacheDir(configDir.toPath().resolve("hytMod-assets"));
+        Path clientRoot = configDir.toPath().toAbsolutePath();
+        Path parent = clientRoot.getParent();
+        PlateTextures.setCacheDir((parent == null ? clientRoot : parent).resolve("YanYuTing").resolve("assets"));
         Configuration cfg = new Configuration(new File(configDir, "hytMod-appearance.cfg"));
         cfg.load();
         JointPlayer.enabled = cfg.getBoolean("jointSneak", "appearance", true, "启用第三人称下蹲动作");
@@ -176,15 +178,16 @@ public final class Nameplates extends ModProxy {
         AbstractClientPlayer p = (AbstractClientPlayer) entity;
         if (Compat.isNewApi() && p.getTags().contains("cancelRenderName")) return true;
         Minecraft mc = Minecraft.getMinecraft();
-        Tag tag = enabled ? TagChannel.TAGS.get(p.getName()) : null;
+        Tag tag = enabled ? TagChannel.tag(p) : null;
         Tag.Display display = tag == null ? null : tag.display;
+        String who = p.getName();
         boolean replace = display != null || tag != null && tag.below != null;
         boolean sneak = p.isSneaking();
         double top =
                 y + p.height + .5 - (sneak ? .25 : 0) + (display == null ? 0 : display.offsetNameY);
         double line = mc.fontRenderer.FONT_HEIGHT * .02875;
         if (tag != null && tag.below != null) {
-            if (distanceSq <= 48 * 48) line(tag.below, x, top, z, sneak);
+            if (distanceSq <= 48 * 48) line(Tag.fill(tag.below, who), x, top, z, sneak);
             top += line;
         }
         if (display != null) {
@@ -192,12 +195,8 @@ public final class Nameplates extends ModProxy {
                     p.getTeam() instanceof ScorePlayerTeam
                             ? ((ScorePlayerTeam) p.getTeam()).getPrefix()
                             : "";
-            billboard(
-                    x,
-                    top,
-                    z,
-                    display.fontScale,
-                    () -> draw(display, team + display.prefix + display.label(p.getName()), sneak));
+            String text = Tag.fill(team + display.prefix + display.label(who), who);
+            billboard(x, top, z, display.fontScale, () -> draw(display, text, sneak));
             top += line * display.fontScale;
         } else {
             if (replace && distanceSq <= 48 * 48) line(vanilla, x, top, z, sneak);
@@ -208,7 +207,7 @@ public final class Nameplates extends ModProxy {
         }
         if (tag != null && distanceSq <= 48 * 48)
             for (String text : tag.above) {
-                line(text, x, top, z, sneak);
+                line(Tag.fill(text, who), x, top, z, sneak);
                 top += line;
             }
         if (equipment && !p.isSpectator() && !p.isInvisibleToPlayer(mc.player))

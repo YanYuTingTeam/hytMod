@@ -1,30 +1,23 @@
 package com.hytmc.mod.ess.player.nametag;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.FileTime;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 import java.util.Locale;
 
 /**
- * 玩家本地的名牌/界面图片缓存. 按 SHA-256 内容寻址, 同一份图片重启客户端或切换世界后不需要重新下载.
- * 只保存通过摘要校验的原始 PNG/GIF 字节, 总量超过上限时先删除最久未使用的文件.
+ * 玩家本地的永久资源缓存 (客户端目录下 YanYuTing/assets). 按 SHA-256 内容寻址;
+ * 同一个资源名只要文件还在就直接使用, 不会因容量淘汰; 损坏的文件会被删除后由服务端重新下发.
  */
 final class AssetDiskCache {
     private final Path dir;
-    private final long limit;
 
-    AssetDiskCache(Path dir, long limit) {
+    AssetDiskCache(Path dir) {
         this.dir = dir;
-        this.limit = limit;
     }
 
     boolean has(String hash) {
@@ -37,13 +30,13 @@ final class AssetDiskCache {
         Path file = dir.resolve(hash);
         if (!Files.isRegularFile(file)) return null;
         try {
-            if (Files.size(file) > 1048576L || Files.size(file) == 0L) throw new IOException("Invalid size");
+            long size = Files.size(file);
+            if (size <= 0L || size > 1048576L) throw new IOException("Invalid size");
             byte[] bytes = Files.readAllBytes(file);
             if (!hash.equals(hex(bytes))) {
                 Files.deleteIfExists(file);
                 return null;
             }
-            Files.setLastModifiedTime(file, FileTime.fromMillis(System.currentTimeMillis()));
             return bytes;
         } catch (IOException | RuntimeException e) {
             discard(hash);
@@ -51,9 +44,10 @@ final class AssetDiskCache {
         }
     }
 
-    /** 保存一张图片并为目录腾出空间. 写入失败不影响本次显示. */
+    /** 保存一张校验过的图片到永久缓存. 文件名必须等于内容 SHA-256, 写入失败不影响本次显示. */
     void store(String hash, byte[] bytes) {
         if (!valid(hash) || bytes == null || bytes.length == 0 || bytes.length > 1048576L) return;
+        if (!hash.equals(hex(bytes))) return;
         try {
             Files.createDirectories(dir);
             Path tmp = Files.createTempFile(dir, hash, ".tmp");
@@ -67,7 +61,6 @@ final class AssetDiskCache {
             } finally {
                 Files.deleteIfExists(tmp);
             }
-            trim();
         } catch (IOException | RuntimeException ignored) {
             // 本地缓存不可用时仍继续使用内存纹理
         }
@@ -78,35 +71,6 @@ final class AssetDiskCache {
         try {
             Files.deleteIfExists(dir.resolve(hash));
         } catch (IOException | RuntimeException ignored) {
-        }
-    }
-
-    private void trim() {
-        File[] files = dir.toFile().listFiles();
-        if (files == null) return;
-        long total = 0;
-        List<File> kept = new ArrayList<File>();
-        for (File f : files) {
-            if (!f.isFile()) continue;
-            if (f.getName().endsWith(".tmp")) {
-                if (System.currentTimeMillis() - f.lastModified() > 60000L) f.delete();
-                continue;
-            }
-            kept.add(f);
-            total += f.length();
-        }
-        if (total <= limit) return;
-        java.util.Collections.sort(
-                kept,
-                new Comparator<File>() {
-                    public int compare(File a, File b) {
-                        return Long.compare(a.lastModified(), b.lastModified());
-                    }
-                });
-        for (File f : kept) {
-            if (total <= limit) break;
-            long length = f.length();
-            if (f.delete()) total -= length;
         }
     }
 

@@ -80,6 +80,51 @@ final class UiRenderer {
         return hovered;
     }
 
+    /** 等待界面图片时的加载动画: 居中的 "loading.." 与两侧各两块由内向外缩小的方块, 不画遮罩也不打开 GuiScreen. */
+    static void drawLoading(int width, int height, int ticks) {
+        boolean blend = GL11.glIsEnabled(GL11.GL_BLEND);
+        boolean alpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
+        GlStateManager.pushMatrix();
+        try {
+            GlStateManager.enableAlpha();
+            Minecraft mc = Minecraft.getMinecraft();
+            FontRenderer font = mc.fontRenderer;
+            String label = "loading..";
+            int textWidth = font.getStringWidth(label);
+            int[] sizes = loadingSizes(ticks);
+            int outer = sizes[0], inner = sizes[1];
+            int gap = 4, margin = 9;
+            int total = outer + gap + inner + margin + textWidth + margin + inner + gap + outer;
+            int x = (width - total) / 2;
+            int base = height / 2 + 4;
+            int color = 0xFFFCE7D7;
+            Gui.drawRect(x, base - outer, x + outer, base, color);
+            x += outer + gap;
+            Gui.drawRect(x, base - inner, x + inner, base, color);
+            x += inner + margin;
+            GlStateManager.enableBlend();
+            GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            font.drawString(label, x, base - 8, 0xFF000000);
+            x += textWidth + margin;
+            Gui.drawRect(x, base - inner, x + inner, base, color);
+            x += inner + gap;
+            Gui.drawRect(x, base - outer, x + outer, base, color);
+        } finally {
+            GlStateManager.popMatrix();
+            GlStateManager.color(1, 1, 1, 1);
+            if (blend) GlStateManager.enableBlend();
+            else GlStateManager.disableBlend();
+            if (!alpha) GlStateManager.disableAlpha();
+        }
+    }
+
+    /** 方块尺寸: 内侧 7~10, 外侧 10~7, 缓慢交替起伏; 峰值与参考图一致 (内 10 / 外 7). */
+    static int[] loadingSizes(int ticks) {
+        double wave = 0.5 + 0.5 * Math.sin(ticks * 0.3);
+        int inner = (int) Math.round(7 + 3 * wave);
+        return new int[] {17 - inner, inner};
+    }
+
     private static List<String> wrap(FontRenderer font, UiLayout.Part p, int width, int height) {
         int limit = p.extended ? 64 : Math.min(32, (height + 2) / 11);
         List<String> lines = new ArrayList<>();

@@ -1,24 +1,30 @@
 package com.hytmc.mod.ess.player.nametag;
 
+import com.hytmc.mod.ess.AssetProtocol;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.util.ResourceLocation;
 
 import java.awt.image.BufferedImage;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
 /**
- * 服务端下发的 fakegerm:&lt;sha256&gt; 图片. 先在本地缓存目录查找, 没有再向服务端请求;
- * 全部经过 SHA-256 校验, 解码完成后才进入内存缓存供名牌和界面绘制.
+ * 服务端下发的 fakegerm:&lt;sha256&gt; 图片. 永久缓存位于客户端目录 YanYuTing/assets.
+ * 服务器先列出界面需要的资源, 客户端只上报缺少的, 服务端只补发缺少的文件;
+ * 本地已有的资源直接读缓存, 不占服务端流量. 所有文件先做 SHA-256 校验再解码进内存供名牌和界面绘制.
  */
 public final class PlateTextures {
     private static final Minecraft MC = Minecraft.getMinecraft();
     private static final Map<String, PlateTextures> CACHE = new LinkedHashMap<>(32, .75f, true);
     private static final Set<String> QUEUE = new LinkedHashSet<>();
+    // 已通过 NEED 列表上报给服务端、等待对方推送的缺失资源.
+    private static final Set<String> EXPECTED = new LinkedHashSet<>();
+    private static final Map<String, Transfer> INCOMING = new HashMap<>();
     private static final Map<String, Integer> ATTEMPTS = new HashMap<>();
-    private static final long DISK_LIMIT = 64L * 1024 * 1024;
     private static final Executor DECODER =
             Executors.newSingleThreadExecutor(
                     r -> {
@@ -29,7 +35,7 @@ public final class PlateTextures {
     private static AssetDiskCache disk;
     private static Transfer active;
     private static int pixels;
-    private static boolean decoding;
+    private static int decoding;
     private static int generation;
     private final PlateImage data;
     private final DynamicTexture texture;
@@ -61,9 +67,9 @@ public final class PlateTextures {
         return location;
     }
 
-    /** 设置玩家本地的资源缓存目录, null 表示只使用内存缓存. */
+    /** 设置玩家本地的永久资源缓存目录, null 表示只使用内存缓存. */
     public static void setCacheDir(Path dir) {
-        disk = dir == null ? null : new AssetDiskCache(dir, DISK_LIMIT);
+        disk = dir == null ? null : new AssetDiskCache(dir);
     }
 
     /** 资源是否已经在内存中可直接绘制. */
@@ -71,15 +77,40 @@ public final class PlateTextures {
         return CACHE.containsKey(hash);
     }
 
+    /** 内存或本地永久缓存目录里已存在该资源. */
+    public static boolean cached(String hash) {
+        if (CACHE.containsKey(hash)) return true;
+        AssetDiskCache cache = disk;
+        return cache != null && cache.has(hash);
+    }
+
     /** 多次下载仍失败, 等待资源的界面不应再为它卡住. */
     public static boolean failed(String hash) {
         return ATTEMPTS.getOrDefault(hash, 0) >= 3;
     }
 
+    /** 处理服务端的 NEED 列表: 本地已有则从永久缓存异步读取, 返回仍然缺少的哈希. */
+    public static List<String> missing(Collection<String> hashes) {
+        List<String> missing = new ArrayList<>();
+        for (String hash : hashes) {
+            if (!AssetProtocol.isHash(hash)) continue;
+            if (cached(hash)) request(hash);
+            else missing.add(hash);
+        }
+        return missing;
+    }
+
+    /** 服务端已通知缺少这些资源, 之后的 fg:asset 分块会按缺失列表主动下发. */
+    public static void expect(Collection<String> hashes) {
+        for (String hash : hashes)
+            if (AssetProtocol.isHash(hash) && !CACHE.containsKey(hash))
+                EXPECTED.add(hash);
+    }
+
     /** 预加载一份资源: 已缓存则忽略, 否则排队(先查本地缓存, 再请求服务端). */
     public static void request(String hash) {
-        if (hash == null || !hash.matches("[a-f0-9]{64}")) return;
-        if (CACHE.containsKey(hash)) return;
+        if (!AssetProtocol.isHash(hash)) return;
+        if (CACHE.containsKey(hash) || EXPECTED.contains(hash)) return;
         if (active != null && active.hash.equals(hash)) return;
         if (QUEUE.size() < 128 && ATTEMPTS.getOrDefault(hash, 0) < 3) QUEUE.add(hash);
     }
@@ -100,7 +131,7 @@ public final class PlateTextures {
     }
 
     static void requestNext() {
-        if (decoding) return;
+        if (decoding > 0) return;
         if (active != null && System.nanoTime() - active.started > 5000000000L) active = null;
         if (active != null) return;
         while (!QUEUE.isEmpty()) {
@@ -120,7 +151,7 @@ public final class PlateTextures {
         final AssetDiskCache cache = disk;
         if (cache == null || !cache.has(hash)) return false;
         final int gen = generation;
-        decoding = true;
+        decoding++;
         CompletableFuture.supplyAsync(
                         () -> {
                             byte[] bytes = cache.load(hash);
@@ -137,7 +168,7 @@ public final class PlateTextures {
                         (decoded, err) ->
                                 MC.addScheduledTask(
                                         () -> {
-                                            decoding = false;
+                                            decoding--;
                                             if (gen != generation) return;
                                             if (decoded == null) {
                                                 request(hash);
@@ -148,26 +179,44 @@ public final class PlateTextures {
         return true;
     }
 
+    /** 接收 fg:asset 分块: 既有我方哈希请求的回复, 也有服务端按缺失列表主动补发的文件. */
     static void chunk(byte[] packet) {
-        if (active == null || decoding) return;
-        final Transfer request = active;
+        if (packet == null || packet.length <= 72 || packet.length > 24072) return;
+        String hash = new String(packet, 0, 64, StandardCharsets.US_ASCII);
+        Transfer transfer;
+        if (active != null && active.hash.equals(hash)) {
+            transfer = active;
+        } else if (EXPECTED.contains(hash)) {
+            transfer = INCOMING.get(hash);
+            if (transfer == null) {
+                transfer = new Transfer(hash);
+                INCOMING.put(hash, transfer);
+            }
+        } else return;
         byte[] image;
         try {
-            image = request.accept(packet);
+            image = transfer.accept(packet);
         } catch (IllegalArgumentException ex) {
-            active = null;
+            if (transfer == active) active = null;
+            else INCOMING.remove(hash);
             return;
         }
         if (image == null) return;
-        decoding = true;
+        if (transfer == active) active = null;
+        else INCOMING.remove(hash);
+        EXPECTED.remove(hash);
+        decode(hash, image);
+    }
+
+    private static void decode(final String hash, final byte[] bytes) {
         final int gen = generation;
-        final byte[] bytes = image;
+        decoding++;
         CompletableFuture.supplyAsync(
                         () -> {
                             try {
                                 PlateImage decoded = PlateImage.read(bytes);
                                 AssetDiskCache cache = disk;
-                                if (cache != null) cache.store(request.hash, bytes);
+                                if (cache != null) cache.store(hash, bytes);
                                 return decoded;
                             } catch (Exception e) {
                                 throw new CompletionException(e);
@@ -178,14 +227,13 @@ public final class PlateTextures {
                         (decoded, err) ->
                                 MC.addScheduledTask(
                                         () -> {
-                                            decoding = false;
-                                            if (request != active || gen != generation) return;
-                                            active = null;
+                                            decoding--;
+                                            if (gen != generation) return;
                                             if (err != null) {
-                                                ATTEMPTS.put(request.hash, 3);
+                                                ATTEMPTS.put(hash, 3);
                                                 return;
                                             }
-                                            put(request.hash, decoded);
+                                            put(hash, decoded);
                                         }));
     }
 
@@ -200,12 +248,15 @@ public final class PlateTextures {
         pixels += decoded.pixels;
         ATTEMPTS.remove(hash);
         QUEUE.remove(hash);
+        EXPECTED.remove(hash);
     }
 
     static void clear() {
         generation++;
         active = null;
         QUEUE.clear();
+        EXPECTED.clear();
+        INCOMING.clear();
         ATTEMPTS.clear();
         for (PlateTextures t : CACHE.values()) MC.getTextureManager().deleteTexture(t.location);
         CACHE.clear();

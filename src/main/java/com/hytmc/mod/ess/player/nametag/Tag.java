@@ -18,6 +18,13 @@ final class Tag {
         }
     }
 
+    /** 服务端没有提供 NPC 名字时会保留 {player} 占位符, 由客户端用实体自己的名字替换. */
+    static String fill(String text, String player) {
+        return text.replace("{player}", player)
+                .replace("%player%", player)
+                .replace("%player_name%", player);
+    }
+
     static Display parse(String data) {
         String text = data.trim();
         JsonObject obj;

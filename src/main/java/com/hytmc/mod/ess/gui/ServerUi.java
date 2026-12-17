@@ -1,5 +1,6 @@
 package com.hytmc.mod.ess.gui;
 
+import com.hytmc.mod.ess.AssetProtocol;
 import com.hytmc.mod.ess.player.nametag.PlateTextures;
 import io.netty.buffer.Unpooled;
 
@@ -26,6 +27,7 @@ import org.lwjgl.opengl.Display;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
@@ -172,6 +174,17 @@ public final class ServerUi {
                 if (op == 82) ui.readSubmissions(in);
                 else ui.readInputError(in);
             }
+        } else if (op == AssetProtocol.NEED) {
+            int count = in.readInt();
+            if (count < 0 || count > AssetProtocol.MAX_HASHES) return;
+            List<String> hashes = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                String hash = in.readString(64);
+                if (!AssetProtocol.isHash(hash)) return;
+                hashes.add(hash);
+            }
+            if (in.isReadable()) return;
+            announceAssets(token, hashes);
         } else if (op == 77 && !in.isReadable()) {
             if (pendingGui != null && pendingGui.token == token) pendingGui = null;
             if (pendingHud != null && pendingHud.token == token) pendingHud = null;
@@ -197,6 +210,13 @@ public final class ServerUi {
             }
             showGui(ui);
         }
+    }
+
+    // 服务端通知界面需要的资源: 本地内存或 YanYuTing 永久缓存已有就直接读取, 只把缺少的上报给服务端.
+    private void announceAssets(long token, List<String> hashes) {
+        List<String> missing = PlateTextures.missing(hashes);
+        PlateTextures.expect(missing);
+        send(new PacketBuffer(Unpooled.wrappedBuffer(AssetProtocol.encodeMissing(token, missing))));
     }
 
     private boolean playing() {
@@ -246,12 +266,14 @@ public final class ServerUi {
 
     @SubscribeEvent
     public void overlay(RenderGameOverlayEvent.Post event) throws IllegalAccessException {
-        if (hud == null
-                || TYPE.get(event) != RenderGameOverlayEvent.ElementType.ALL
+        if (TYPE.get(event) != RenderGameOverlayEvent.ElementType.ALL
                 || game.gameSettings.hideGUI
                 || game.world == null) return;
         ScaledResolution size = (ScaledResolution) SIZE.get(event);
         int w = size.getScaledWidth(), h = size.getScaledHeight();
+        // 只画 HUD 叠加层, 不打开 GuiScreen, 等待图片时鼠标仍保持抓取.
+        if (pendingGui != null) UiRenderer.drawLoading(w, h, pendingTicks);
+        if (hud == null) return;
         int x = Mouse.getX() * w / game.displayWidth,
                 y = h - Mouse.getY() * h / game.displayHeight - 1;
         if (!hudPointer(x, y)) x = y = Integer.MIN_VALUE;

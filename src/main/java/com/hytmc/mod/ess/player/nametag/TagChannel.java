@@ -1,11 +1,13 @@
 package com.hytmc.mod.ess.player.nametag;
 
+import com.hytmc.mod.ess.AssetProtocol;
 import com.hytmc.mod.ess.gui.ServerUi;
 
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.AbstractClientPlayer;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.network.NetworkManager;
@@ -17,12 +19,19 @@ import net.minecraftforge.fml.common.network.NetworkRegistry;
 import net.minecraftforge.fml.common.network.internal.FMLProxyPacket;
 import net.minecraftforge.fml.relauncher.ReflectionHelper;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public final class TagChannel {
     static final String UPDATE = "germplugin-netease", ASSET = "fg:asset";
     static final Map<String, Tag> TAGS = new HashMap<>();
+
+    /** 玩家名牌按实体名字索引, 假人 NPC 的名牌按实体 UUID 字符串索引. */
+    static Tag tag(AbstractClientPlayer player) {
+        Tag tag = TAGS.get(player.getName());
+        return tag != null ? tag : TAGS.get(player.getUniqueID().toString());
+    }
     private WorldClient world;
     private int ticks;
     private boolean ready;
@@ -59,7 +68,18 @@ public final class TagChannel {
                         if (data.length == 5
                                 && "ready".equals(new String(data, StandardCharsets.US_ASCII)))
                             ready = true;
-                        else PlateTextures.chunk(data);
+                        else if (AssetProtocol.isNeed(data)) {
+                            // 名牌资源协商: 已缓存(内存或 YanYuTing/assets)则直接读取, 只回报缺少的.
+                            if (!tags) return;
+                            try {
+                                AssetProtocol.Packet need = AssetProtocol.decodeNeed(data);
+                                List<String> missing = PlateTextures.missing(need.hashes);
+                                PlateTextures.expect(missing);
+                                sendPacket(ASSET, AssetProtocol.encodeMissing(need.token, missing));
+                            } catch (IOException | RuntimeException ignored) {
+                                /* 畸形或无关的协商包直接忽略. */
+                            }
+                        } else PlateTextures.chunk(data);
                         return;
                     }
                     PacketBuffer in = new PacketBuffer(Unpooled.wrappedBuffer(data));
@@ -120,7 +140,12 @@ public final class TagChannel {
     }
 
     static void send(String channel, String data) {
-        PacketBuffer buffer = new PacketBuffer(Unpooled.wrappedBuffer(data.getBytes(StandardCharsets.US_ASCII)));
+        sendPacket(channel, data.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    static void sendPacket(String channel, byte[] payload) {
+        if (Minecraft.getMinecraft().getConnection() == null) return;
+        PacketBuffer buffer = new PacketBuffer(Unpooled.wrappedBuffer(payload));
         Minecraft.getMinecraft().getConnection().sendPacket(new FMLProxyPacket(buffer, channel).toC17Packet());
     }
 }
