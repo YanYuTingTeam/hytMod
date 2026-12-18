@@ -1,1 +1,43 @@
-[{"modid": "ess", "name": "Ess", "description": "HuaYuTing utility mod.", "version": "1.0", "mcversion": "1.12.2", "url": "", "updateUrl": "", "authorList": ["GermMC"], "credits": " ", "logoFile": "", "screenshots": [], "dependencies": ["libs"], "useDependencyInformation": true}, {"modid": "sidebarmod", "name": "SidebarMod", "description": "Scoreboard sidebar optimization.", "version": "1.0", "mcversion": "1.12.2", "url": "", "updateUrl": "", "authorList": ["mod dev"], "credits": " ", "logoFile": "", "screenshots": [], "dependencies": []}, {"modid": "libs", "name": "Libs", "version": "1.0"}]
+[
+  {
+    "modid": "yytmod",
+    "name": "yytMod",
+    "description": "YanYuTing client features, nameplates and RainX interfaces.",
+    "version": "1.2",
+    "mcversion": "1.12.2",
+    "url": "",
+    "updateUrl": "",
+    "authorList": [
+      "YanYuTing",
+      "GermMC"
+    ],
+    "credits": " ",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": [
+      "libs"
+    ],
+    "useDependencyInformation": true
+  },
+  {
+    "modid": "sidebarmod",
+    "name": "SidebarMod",
+    "description": "Scoreboard sidebar optimization.",
+    "version": "1.2",
+    "mcversion": "1.12.2",
+    "url": "",
+    "updateUrl": "",
+    "authorList": [
+      "mod dev"
+    ],
+    "credits": " ",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  },
+  {
+    "modid": "libs",
+    "name": "Libs",
+    "version": "1.0"
+  }
+]

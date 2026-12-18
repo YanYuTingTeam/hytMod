@@ -13,8 +13,8 @@ apply plugin: 'eclipse'
 apply plugin: 'maven-publish'
 
 version = '1.2'
-group = 'com.hytmc.hytmod'
-archivesBaseName = 'hytMod'
+group = 'cn.yanyuting.clientmod'
+archivesBaseName = 'yytMod'
 
 sourceCompatibility = targetCompatibility = '1.8'
 
@@ -49,25 +49,27 @@ processResources {
     from(sourceSets.main.resources.srcDirs) {
         include 'pack.mcmeta'
         include 'mcmod.info'
+        include 'version.properties'
         expand 'version': project.version, 'mcversion': '1.12.2'
     }
     from(sourceSets.main.resources.srcDirs) {
         exclude 'pack.mcmeta'
         exclude 'mcmod.info'
+        exclude 'version.properties'
     }
 }
 
 jar {
     manifest {
         attributes([
-            'Specification-Title': 'hytMod',
-            'Specification-Vendor': 'hytmc',
+            'Specification-Title': 'yytMod',
+            'Specification-Vendor': 'YanYuTing',
             'Specification-Version': '1',
             'Implementation-Title': project.name,
             'Implementation-Version': project.version,
-            'Implementation-Vendor': 'hytmc',
+            'Implementation-Vendor': 'YanYuTing',
             'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
-            'FMLCorePlugin': 'com.hytmc.mod.ess.coremod.CorePlugin',
+            'FMLCorePlugin': 'cn.yanyuting.clientmod.coremod.CorePlugin',
             'ForceLoadAsMod': true,
             'FMLCorePluginContainsFMLMod': true
         ])

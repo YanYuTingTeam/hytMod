@@ -1,4 +1,4 @@
-name: Build Plugin
+name: Build yytMod
 
 on:
     push:
@@ -29,11 +29,11 @@ jobs:
             - name: Upload artifact
               uses: actions/upload-artifact@v4
               with:
-                  name: Plugin
-                  path: build/libs/*.jar
+                  name: yytMod
+                  path: build/libs/yytMod-*.jar
 
             - name: Upload to release
               if: github.event_name == 'release'
               uses: softprops/action-gh-release@v2
               with:
-                  files: build/libs/*.jar
+                  files: build/libs/yytMod-*.jar
