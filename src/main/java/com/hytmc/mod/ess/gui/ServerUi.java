@@ -33,6 +33,7 @@ import org.lwjgl.opengl.Display;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -51,11 +52,10 @@ public final class ServerUi {
     private final ServerKeys keys = new ServerKeys(
             code -> code >= 1000 ? Mouse.isButtonDown(code - 1000) : Keyboard.isKeyDown(code),
             (token, index, state) -> send(15, token, null, (index << 8) | state));
-    private UiLayout hud;
+    private final UiStack guis = new UiStack(), huds = new UiStack();
+    // Esc / HUD 到期的通知和已在途的重排包可能交错, 只记最近关闭的编号, 不持有布局.
+    private final ArrayDeque<Long> locallyClosed = new ArrayDeque<>();
     private Screen active;
-    // 资源未下载完的界面先挂起, 全部就绪或失败后再真正显示.
-    private UiLayout pendingGui, pendingHud;
-    private int pendingTicks;
     private long world;
     private int screenW, screenH;
 
@@ -79,44 +79,34 @@ public final class ServerUi {
         if (world == 0) return;
         if (ticks % 5 == 0) size(false);
         keys.tick(playing(), ticks);
-        if (active != null) active.ui.move(active.ui.ticks + 1);
-        tickPending();
-        if (hud == null) return;
-        hud.move(hud.ticks + 1);
-        if (hud.lifetime > 0 && hud.ticks >= hud.lifetime) {
-            send(11, hud.token, null, 0);
-            hud = null;
+        tick(guis);
+        tick(huds);
+    }
+
+    private void tick(UiStack stack) {
+        for (int i = stack.layers.size() - 1; i >= 0; i--) {
+            UiLayout ui = stack.layers.get(i);
+            if (ui.loadingTicks != 0) {
+                if (assetsReady(ui) || ++ui.loadingTicks > 400) show(ui);
+                else preload(ui);
+                continue;
+            }
+            ui.move(ui.ticks + 1);
+            if (ui.hud && ui.lifetime > 0 && ui.ticks >= ui.lifetime) {
+                stack.layers.remove(i);
+                notifyClosed(ui.token);
+            }
         }
     }
 
     public void clear() {
         world = 0;
         keys.clear();
+        locallyClosed.clear();
         Arrays.fill(hudPressed, false);
-        hud = null;
-        pendingGui = null;
-        pendingHud = null;
-        pendingTicks = 0;
+        huds.layers.clear();
+        guis.layers.clear();
         dismiss();
-    }
-
-    private void tickPending() {
-        if (pendingGui == null && pendingHud == null) return;
-        pendingTicks++;
-        if (pendingGui != null) {
-            if (assetsReady(pendingGui) || pendingTicks > 400) {
-                UiLayout ui = pendingGui;
-                pendingGui = null;
-                showGui(ui);
-            } else preload(pendingGui);
-        }
-        if (pendingHud != null) {
-            if (assetsReady(pendingHud) || pendingTicks > 400) {
-                UiLayout ui = pendingHud;
-                pendingHud = null;
-                showHud(ui);
-            } else preload(pendingHud);
-        }
     }
 
     /** 所有服务端图片都已在内存中, 或重试多次已判定失败. */
@@ -130,32 +120,65 @@ public final class ServerUi {
         for (String hash : ui.assets()) PlateTextures.request(hash);
     }
 
-    private void showHud(UiLayout ui) {
-        long token = ui.token;
-        if (hud != null && hud.token == token) ui.resume(hud);
-        else if (ui.extended) send(12, token, null, 0);
-        hud = ui;
+    private void accept(UiLayout ui) {
+        UiStack stack = ui.hud ? huds : guis;
+        UiLayout prior = stack.put(ui);
+        if (prior != null && prior.loadingTicks == 0) {
+            // 同一 token 的重排不会更换图片或重播动画. 从 76 升级时才需要补发打开确认.
+            if (ui.extended && !prior.extended) send(12, ui.token, null, 0);
+            if (!ui.hud) {
+                initFields(ui, prior);
+                if (active != null && active.ui == prior) active.ui = ui;
+            }
+        } else if (assetsReady(ui)) show(ui);
+        else {
+            if (ui.loadingTicks == 0) ui.loadingTicks = 1;
+            preload(ui);
+            if (!ui.hud) restoreFocus();
+        }
     }
 
-    private void showGui(UiLayout ui) {
-        long token = ui.token;
-        if (active != null && active.ui.token == token && game.currentScreen == active) {
-            active.layout(ui);
-            return;
+    private void show(UiLayout ui) {
+        ui.loadingTicks = 0;
+        if (!ui.hud) {
+            if (game.currentScreen instanceof GuiContainer) game.player.closeScreen();
+            if (game.currentScreen != null && !isChat(game.currentScreen) && game.currentScreen != active) {
+                guis.layers.remove(ui);
+                notifyClosed(ui.token);
+                return;
+            }
+            initFields(ui, null);
+            if (guis.top() == ui) guis.focus(ui);
+            if (active == null) {
+                active = new Screen(ui);
+                game.displayGuiScreen(active);
+                if (game.currentScreen != active) {
+                    active = null;
+                    guis.layers.remove(ui);
+                    notifyClosed(ui.token);
+                    return;
+                }
+            } else restoreFocus();
         }
-        if (game.currentScreen instanceof GuiContainer) game.player.closeScreen();
-        if (game.currentScreen != null
-                && !isChat(game.currentScreen)
-                && game.currentScreen != active) {
-            send(11, token, null, 0);
-            return;
-        }
-        active = new Screen(ui);
-        game.displayGuiScreen(active);
-        if (game.currentScreen != active) {
-            active = null;
-            send(11, token, null, 0);
-        } else if (ui.extended) send(12, token, null, 0);
+        if (ui.extended) send(12, ui.token, null, 0);
+    }
+
+    private void restoreFocus() {
+        if (active == null) return;
+        UiLayout next = guis.keyboard();
+        if (next == null) dismiss();
+        else active.ui = next;
+    }
+
+    private void notifyClosed(long token) {
+        if (locallyClosed.size() == 64) locallyClosed.removeFirst();
+        locallyClosed.addLast(token);
+        send(11, token, null, 0);
+    }
+
+    private void close(long token) {
+        huds.layers.removeIf(ui -> ui.token == token);
+        if (guis.layers.removeIf(ui -> ui.token == token)) restoreFocus();
     }
 
     private void dismiss() {
@@ -171,11 +194,8 @@ public final class ServerUi {
         if (op == 81) {
             if (token == world) keys.receive(in);
         } else if (op == 82 || op == 83 || op == UiLayout.SELECT_TAB || op == UiLayout.HOVER_CLICK) {
-            // 更新必须落在最新的布局上, 包括同窗口重排后还在等待图片的布局.
-            UiLayout ui =
-                    pendingGui != null && pendingGui.token == token ? pendingGui
-                            : active != null && game.currentScreen == active && active.ui.token == token
-                                    ? active.ui : null;
+            // 更新按窗口号路由, 包括被遮挡和仍在等待图片的窗口.
+            UiLayout ui = guis.find(token);
             if (ui != null) {
                 if (op == 82) ui.readSubmissions(in);
                 else if (op == UiLayout.SELECT_TAB) ui.readTab(in);
@@ -184,6 +204,7 @@ public final class ServerUi {
                 } else ui.readInputError(in);
             }
         } else if (op == AssetProtocol.NEED) {
+            if (locallyClosed.contains(token)) return;
             int count = in.readInt();
             if (count < 0 || count > AssetProtocol.MAX_HASHES) return;
             List<String> hashes = new ArrayList<>();
@@ -195,31 +216,10 @@ public final class ServerUi {
             if (in.isReadable()) return;
             announceAssets(token, hashes);
         } else if (op == 77 && !in.isReadable()) {
-            if (pendingGui != null && pendingGui.token == token) pendingGui = null;
-            if (pendingHud != null && pendingHud.token == token) pendingHud = null;
-            if (active != null && active.ui.token == token) dismiss();
-            if (hud != null && hud.token == token) hud = null;
-        } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE || op == UiLayout.MODEL_UI) {
-            UiLayout ui = UiLayout.read(op, token, in);
-            if (ui.hud) {
-                pendingHud = null;
-                if (!assetsReady(ui)) {
-                    pendingHud = ui;
-                    pendingTicks = 0;
-                    preload(ui);
-                    return;
-                }
-                showHud(ui);
-                return;
-            }
-            pendingGui = null;
-            if (!assetsReady(ui)) {
-                pendingGui = ui;
-                pendingTicks = 0;
-                preload(ui);
-                return;
-            }
-            showGui(ui);
+            close(token);
+        } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE
+                || op == UiLayout.MODEL_UI || op == UiLayout.LAYER_UI) {
+            if (!locallyClosed.contains(token)) accept(UiLayout.read(op, token, in));
         }
     }
 
@@ -259,8 +259,7 @@ public final class ServerUi {
 
     private boolean hudPointer(int x, int y) throws IllegalAccessException {
         GuiScreen screen = game.currentScreen;
-        if (hud == null
-                || !hud.extended
+        if (huds.layers.isEmpty()
                 || game.gameSettings.hideGUI
                 || game.world == null
                 || !isChat(screen)
@@ -283,12 +282,31 @@ public final class ServerUi {
         ScaledResolution size = (ScaledResolution) SIZE.get(event);
         int w = size.getScaledWidth(), h = size.getScaledHeight();
         // 只画 HUD 叠加层, 不打开 GuiScreen, 等待图片时鼠标仍保持抓取.
-        if (pendingGui != null) UiRenderer.drawLoading(w, h, pendingTicks);
-        if (hud == null) return;
+        if (active == null) drawLoading(w, h);
+        if (huds.layers.isEmpty()) return;
         int x = Mouse.getX() * w / game.displayWidth,
                 y = h - Mouse.getY() * h / game.displayHeight - 1;
         if (!hudPointer(x, y)) x = y = Integer.MIN_VALUE;
-        UiRenderer.draw(hud, w, h, x, y);
+        draw(huds, w, h, x, y);
+    }
+
+    private void drawLoading(int width, int height) {
+        for (UiLayout ui : guis.layers) {
+            if (ui.loadingTicks == 0) continue;
+            UiRenderer.drawLoading(width, height, ui.loadingTicks);
+            break;
+        }
+    }
+
+    private static UiLayout.Part draw(UiStack stack, int w, int h, int x, int y) {
+        UiLayout target = stack.pointer(w, h, x, y);
+        UiLayout.Part hit = null;
+        for (UiLayout ui : stack.layers) {
+            if (ui.loadingTicks != 0) continue;
+            if (ui == target) hit = UiRenderer.draw(ui, w, h, x, y);
+            else UiRenderer.draw(ui, w, h, Integer.MIN_VALUE, Integer.MIN_VALUE);
+        }
+        return hit;
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
@@ -310,11 +328,13 @@ public final class ServerUi {
             hudPressed[button] = false;
             return;
         }
-        if (hud == null || game.currentScreen == null) return;
+        if (huds.layers.isEmpty() || game.currentScreen == null) return;
         int w = game.currentScreen.width, h = game.currentScreen.height;
         int x = Mouse.getEventX() * w / game.displayWidth,
                 y = h - Mouse.getEventY() * h / game.displayHeight - 1;
         if (!hudPointer(x, y)) return;
+        UiLayout hud = huds.pointer(w, h, x, y);
+        if (hud == null) return;
         UiLayout.Part p = hud.new View(w, h).hit(x, y);
         if (p == null || !p.button) return;
         hudPressed[button] = true;
@@ -395,31 +415,30 @@ public final class ServerUi {
         game.getConnection().sendPacket(new FMLProxyPacket(data, CHANNEL).toC17Packet());
     }
 
+    private void initFields(UiLayout next, UiLayout prior) {
+        int id = 0;
+        for (UiLayout.Part p : next.parts) {
+            if (!p.input) continue;
+            p.field = new GuiTextField(id++, game.fontRenderer, p.x, p.y, p.width, p.height);
+            p.field.setMaxStringLength(p.maxString);
+            p.field.setText(p.text);
+            if (prior == null) continue;
+            for (UiLayout.Part old : prior.parts) {
+                if (old.field == null || !old.id.equals(p.id)) continue;
+                p.field.setText(old.field.getText());
+                p.field.setFocused(old.field.isFocused());
+                p.error = old.error;
+                break;
+            }
+        }
+    }
+
+    // 整个 GUI 栈共用一个原版 Screen. 叠层开关不触发下层的 onGuiClosed.
     private final class Screen extends GuiScreen {
-        private UiLayout ui;
+        private UiLayout ui; // 键盘焦点, 非模态时允许点选下层输入框.
 
         Screen(UiLayout ui) {
-            layout(ui);
-        }
-
-        void layout(UiLayout next) {
-            if (ui != null) next.resume(ui);
-            int id = 0;
-            for (UiLayout.Part p : next.parts) {
-                if (!p.input) continue;
-                p.field = new GuiTextField(id++, game.fontRenderer, p.x, p.y, p.width, p.height);
-                p.field.setMaxStringLength(p.maxString);
-                p.field.setText(p.text);
-                if (ui != null)
-                    for (UiLayout.Part prior : ui.parts) {
-                        if (prior.field != null && prior.id.equals(p.id)) {
-                            p.field.setText(prior.field.getText());
-                            p.field.setFocused(prior.field.isFocused());
-                            p.error = prior.error;
-                        }
-                    }
-            }
-            ui = next;
+            this.ui = ui;
         }
 
         @Override
@@ -427,10 +446,17 @@ public final class ServerUi {
             for (UiLayout.Part p : ui.parts) if (p.field != null) p.field.updateCursorCounter();
         }
 
+        private void closeTop(UiLayout top) {
+            close(top.token);
+            notifyClosed(top.token);
+        }
+
         @Override
         protected void keyTyped(char c, int key) throws IOException {
+            UiLayout top = guis.top();
+            if (active != this || top == null) return;
             if (key == Keyboard.KEY_ESCAPE) {
-                if (ui.closable || isShiftKeyDown()) super.keyTyped(c, key);
+                if (top.closable || isShiftKeyDown()) closeTop(top);
                 return;
             }
             for (UiLayout.Part p : ui.parts)
@@ -440,10 +466,8 @@ public final class ServerUi {
                     if (!before.equals(p.field.getText())) p.error = null;
                     return;
                 }
-            if (ui.extended
-                    && ui.closable
-                    && key == game.gameSettings.keyBindInventory.getKeyCode())
-                game.displayGuiScreen(null);
+            if (top.extended && top.closable && key == game.gameSettings.keyBindInventory.getKeyCode())
+                closeTop(top);
             else super.keyTyped(c, key);
         }
 
@@ -454,8 +478,10 @@ public final class ServerUi {
 
         @Override
         public void drawScreen(int mouseX, int mouseY, float partialTicks) {
-            ui.interpolateTab(partialTicks);
-            UiLayout.Part p = UiRenderer.draw(ui, width, height, mouseX, mouseY);
+            for (UiLayout layer : guis.layers)
+                if (layer.loadingTicks == 0) layer.interpolateTab(partialTicks);
+            UiLayout.Part p = draw(guis, width, height, mouseX, mouseY);
+            drawLoading(width, height);
             if (p != null && !p.tip.isEmpty())
                 drawHoveringText(Arrays.asList(p.tip.split("\n")), mouseX, mouseY);
         }
@@ -463,6 +489,10 @@ public final class ServerUi {
         @Override
         protected void mouseClicked(int x, int y, int button) {
             if (active != this || (button != 0 && button != 1)) return;
+            UiLayout target = guis.pointer(width, height, x, y);
+            if (target == null) return;
+            guis.focus(target);
+            ui = target;
             UiLayout.Part p = ui.new View(width, height).hit(x, y);
             for (UiLayout.Part field : ui.parts)
                 if (field.field != null) field.field.setFocused(field == p);
@@ -474,8 +504,8 @@ public final class ServerUi {
         public void onGuiClosed() {
             if (active == this) {
                 active = null;
-                if (pendingGui != null && pendingGui.token == ui.token) pendingGui = null;
-                send(11, ui.token, null, 0);
+                for (UiLayout layer : guis.layers) notifyClosed(layer.token);
+                guis.layers.clear();
             }
         }
     }

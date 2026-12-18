@@ -9,9 +9,12 @@ import java.util.List;
 import java.util.Set;
 
 final class UiLayout {
-    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88, MODEL_UI = 89;
-    final long token;
-    final boolean hud;
+    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88, MODEL_UI = 89, LAYER_UI = 90;
+    final long token, order;
+    final boolean hud, modal;
+    final int zIndex;
+    long focusedAt;
+    int loadingTicks; // 非零时仍在等本窗口的贴图, 不参与命中和计时.
     final int width, height, backdrop;
     final String anchor;
     final Part[] parts;
@@ -33,18 +36,24 @@ final class UiLayout {
     }
 
     UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive) {
-        this(token, in, extended, interactive, false);
+        this(token, in, extended, interactive, false, false);
     }
 
     static UiLayout read(int op, long token, PacketBuffer in) {
-        boolean enhanced = op == MODEL_UI;
-        return new UiLayout(token, in, op != 76, enhanced ? in.readBoolean() : op == INTERACTIVE, enhanced);
+        return new UiLayout(token, in, op != 76, op == INTERACTIVE,
+                op == MODEL_UI || op == LAYER_UI, op == LAYER_UI);
     }
 
-    private UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive, boolean enhanced) {
+    private UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive,
+                     boolean enhanced, boolean layered) {
         this.token = token;
         this.extended = extended;
+        order = layered ? in.readLong() : 0;
+        zIndex = layered ? in.readShort() : 0;
+        modal = layered && in.readBoolean();
+        if (enhanced) interactive = in.readBoolean();
         hud = in.readBoolean();
+        if (order < 0 || hud && modal) throw new IllegalArgumentException("Invalid UI layer");
         width = in.readUnsignedShort();
         height = in.readUnsignedShort();
         anchor = in.readString(16);
@@ -374,8 +383,12 @@ final class UiLayout {
             top = anchor.equals("center") ? dy / 2 : anchor.startsWith("bottom") ? dy : 0;
         }
 
+        boolean contains(int x, int y) {
+            return x >= left && x < left + width * scale && y >= top && y < top + height * scale;
+        }
+
         Part hit(int mouseX, int mouseY) {
-            if ((hud && !extended) || scale <= 0) return null;
+            if (mouseX == Integer.MIN_VALUE || (hud && !extended) || scale <= 0) return null;
             float x = (mouseX - left) / scale, y = (mouseY - top) / scale;
             Part hint = null;
             for (int i = parts.length - 1; i >= 0; i--) {
