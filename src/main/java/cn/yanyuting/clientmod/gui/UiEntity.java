@@ -124,9 +124,7 @@ final class UiEntity {
         GlStateManager.pushMatrix();
         drawing = true;
         try {
-            GL11.glEnable(GL11.GL_SCISSOR_TEST);
-            GL11.glScissor(left * pixel, mc.displayHeight - (top + p.height) * pixel,
-                    p.width * pixel, p.height * pixel);
+            UiRenderer.scissor(mc, left, top, p.width, p.height);
             GlStateManager.depthMask(true);
             GlStateManager.enableDepth();
             GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT);

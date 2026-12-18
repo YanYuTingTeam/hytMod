@@ -56,6 +56,7 @@ public final class ServerUi {
     // Esc / HUD 到期的通知和已在途的重排包可能交错, 只记最近关闭的编号, 不持有布局.
     private final ArrayDeque<Long> locallyClosed = new ArrayDeque<>();
     private Screen active;
+    private UiTree.Drag drag;
     private long world;
     private int screenW, screenH;
 
@@ -101,6 +102,7 @@ public final class ServerUi {
 
     public void clear() {
         world = 0;
+        drag = null;
         keys.clear();
         locallyClosed.clear();
         Arrays.fill(hudPressed, false);
@@ -123,6 +125,7 @@ public final class ServerUi {
     private void accept(UiLayout ui) {
         UiStack stack = ui.hud ? huds : guis;
         UiLayout prior = stack.put(ui);
+        if (drag != null && drag.ui.hud == ui.hud) drag = null;
         if (prior != null && prior.loadingTicks == 0) {
             // 同一 token 的重排不会更换图片或重播动画. 从 76 升级时才需要补发打开确认.
             if (ui.extended && !prior.extended) send(12, ui.token, null, 0);
@@ -177,6 +180,7 @@ public final class ServerUi {
     }
 
     private void close(long token) {
+        if (drag != null && drag.ui.token == token) drag = null;
         huds.layers.removeIf(ui -> ui.token == token);
         if (guis.layers.removeIf(ui -> ui.token == token)) restoreFocus();
     }
@@ -218,7 +222,7 @@ public final class ServerUi {
         } else if (op == 77 && !in.isReadable()) {
             close(token);
         } else if (op == 76 || op == 80 || op == UiLayout.INTERACTIVE
-                || op == UiLayout.MODEL_UI || op == UiLayout.LAYER_UI) {
+                || op == UiLayout.MODEL_UI || op == UiLayout.LAYER_UI || op == UiLayout.TREE_UI) {
             if (!locallyClosed.contains(token)) accept(UiLayout.read(op, token, in));
         }
     }
@@ -316,14 +320,21 @@ public final class ServerUi {
 
     @SubscribeEvent
     public void screenChanged(GuiOpenEvent event) {
+        drag = null;
         Arrays.fill(hudPressed, false);
+    }
+
+    private boolean wheel(UiStack stack, int w, int h, int x, int y, int delta) {
+        UiLayout target = stack.pointer(w, h, x, y);
+        return target != null && target.new View(w, h).wheel(x, y, delta, GuiScreen.isShiftKeyDown());
     }
 
     @SubscribeEvent(priority = EventPriority.LOW)
     public void hudClick(GuiScreenEvent.MouseInputEvent.Pre event) throws IllegalAccessException {
         int button = Mouse.getEventButton();
-        if (button < 0 || button >= hudPressed.length) return;
-        if (!Mouse.getEventButtonState()) {
+        if (button >= hudPressed.length) return;
+        if (button >= 0 && !Mouse.getEventButtonState()) {
+            if (button == 0 && drag != null && drag.ui.hud) drag = null;
             if (hudPressed[button]) event.setCanceled(true);
             hudPressed[button] = false;
             return;
@@ -332,14 +343,30 @@ public final class ServerUi {
         int w = game.currentScreen.width, h = game.currentScreen.height;
         int x = Mouse.getEventX() * w / game.displayWidth,
                 y = h - Mouse.getEventY() * h / game.displayHeight - 1;
-        if (!hudPointer(x, y)) return;
+        if (drag != null && drag.ui.hud && button < 0) {
+            if (Mouse.isButtonDown(0) && huds.find(drag.ui.token) == drag.ui) {
+                drag.move(x, y);
+                event.setCanceled(true);
+                return;
+            }
+            drag = null;
+        }
+        int delta = Mouse.getEventDWheel();
+        if ((button < 0 && delta == 0) || !hudPointer(x, y)) return;
+        if (delta != 0) {
+            if (wheel(huds, w, h, x, y, delta)) event.setCanceled(true);
+            return;
+        }
         UiLayout hud = huds.pointer(w, h, x, y);
         if (hud == null) return;
-        UiLayout.Part p = hud.new View(w, h).hit(x, y);
-        if (p == null || !p.button) return;
+        UiLayout.View view = hud.new View(w, h);
+        UiLayout.Part p = view.hit(x, y);
+        if (view.bar == null && (p == null || !p.button)) return;
         hudPressed[button] = true;
         event.setCanceled(true);
-        click(hud, p, button);
+        if (view.bar != null) {
+            if (button == 0) drag = new UiTree.Drag(hud, view.bar, x, y);
+        } else click(hud, p, button);
     }
 
     // 1.8.9 的 random.click 与按下按钮是两个独立的音效事件. 1.12.2 改用 ui.button.click.
@@ -419,14 +446,14 @@ public final class ServerUi {
         int id = 0;
         for (UiLayout.Part p : next.parts) {
             if (!p.input) continue;
-            p.field = new GuiTextField(id++, game.fontRenderer, p.x, p.y, p.width, p.height);
+            p.field = new GuiTextField(id++, game.fontRenderer, 0, 0, p.width, p.height);
             p.field.setMaxStringLength(p.maxString);
             p.field.setText(p.text);
             if (prior == null) continue;
             for (UiLayout.Part old : prior.parts) {
                 if (old.field == null || !old.id.equals(p.id)) continue;
                 p.field.setText(old.field.getText());
-                p.field.setFocused(old.field.isFocused());
+                p.field.setFocused(old.field.isFocused() && (p.clip == null || p.clip.intersects(p)));
                 p.error = old.error;
                 break;
             }
@@ -487,13 +514,40 @@ public final class ServerUi {
         }
 
         @Override
+        public void handleMouseInput() throws IOException {
+            super.handleMouseInput();
+            int delta = Mouse.getEventDWheel();
+            if (active == this && delta != 0 && drag == null) {
+                int x = Mouse.getEventX() * width / game.displayWidth;
+                int y = height - Mouse.getEventY() * height / game.displayHeight - 1;
+                wheel(guis, width, height, x, y, delta);
+            }
+        }
+
+        @Override
+        protected void mouseClickMove(int x, int y, int button, long elapsed) {
+            if (button == 0 && drag != null && !drag.ui.hud && active == this) drag.move(x, y);
+        }
+
+        @Override
+        protected void mouseReleased(int x, int y, int button) {
+            if (button == 0) drag = null;
+        }
+
+        @Override
         protected void mouseClicked(int x, int y, int button) {
             if (active != this || (button != 0 && button != 1)) return;
             UiLayout target = guis.pointer(width, height, x, y);
             if (target == null) return;
             guis.focus(target);
             ui = target;
-            UiLayout.Part p = ui.new View(width, height).hit(x, y);
+            UiLayout.View view = ui.new View(width, height);
+            UiLayout.Part p = view.hit(x, y);
+            if (button == 0) drag = null;
+            if (view.bar != null) {
+                if (button == 0) drag = new UiTree.Drag(ui, view.bar, x, y);
+                return;
+            }
             for (UiLayout.Part field : ui.parts)
                 if (field.field != null) field.field.setFocused(field == p);
             if (p == null || !p.button) return;
@@ -502,6 +556,7 @@ public final class ServerUi {
 
         @Override
         public void onGuiClosed() {
+            drag = null;
             if (active == this) {
                 active = null;
                 for (UiLayout layer : guis.layers) notifyClosed(layer.token);

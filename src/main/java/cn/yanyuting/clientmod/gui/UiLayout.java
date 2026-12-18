@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Set;
 
 final class UiLayout {
-    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88, MODEL_UI = 89, LAYER_UI = 90;
+    static final int INTERACTIVE = 86, SELECT_TAB = 87, HOVER_CLICK = 88, MODEL_UI = 89, LAYER_UI = 90, TREE_UI = 91;
     final long token, order;
     final boolean hud, modal;
     final int zIndex;
@@ -20,6 +20,8 @@ final class UiLayout {
     final int width, height, backdrop;
     final String anchor;
     final Part[] parts;
+    final List<UiTree.Entry> paint;
+    final boolean nested;
     private final Set<String> assets = new HashSet<>();
     final boolean extended, closable;
     final int offsetX, offsetY, lifetime;
@@ -38,16 +40,18 @@ final class UiLayout {
     }
 
     UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive) {
-        this(token, in, extended, interactive, false, false);
+        this(token, in, extended, interactive, false, false, false);
     }
 
     static UiLayout read(int op, long token, PacketBuffer in) {
+        boolean layered = op == LAYER_UI || op == TREE_UI;
         return new UiLayout(token, in, op != 76, op == INTERACTIVE,
-                op == MODEL_UI || op == LAYER_UI, op == LAYER_UI);
+                op == MODEL_UI || layered, layered, op == TREE_UI);
     }
 
     private UiLayout(long token, PacketBuffer in, boolean extended, boolean interactive,
-                     boolean enhanced, boolean layered) {
+                     boolean enhanced, boolean layered, boolean nested) {
+        this.nested = nested;
         this.token = token;
         this.extended = extended;
         order = layered ? in.readLong() : 0;
@@ -79,7 +83,7 @@ final class UiLayout {
         Set<String> buttons = new HashSet<>();
         int entities = 0;
         for (int i = 0; i < count; i++) {
-            Part p = new Part(in, extended, enhanced);
+            Part p = new Part(in, extended, enhanced, nested);
             if (p.entity != null && ++entities > 16) throw new IllegalArgumentException("Too many UI entities");
             if ((!extended && (p.x + p.width > width || p.y + p.height > height))
                     || (p.button || p.input)
@@ -89,12 +93,18 @@ final class UiLayout {
                                     || !buttons.add(p.id)))
                 throw new IllegalArgumentException("Invalid UI part");
             parts[i] = p;
-            if (p.path.startsWith(AssetProtocol.HASH_PREFIX)) assets.add(p.path.substring(AssetProtocol.HASH_PREFIX.length()));
-            if (p.hoverPath.startsWith(AssetProtocol.HASH_PREFIX)) assets.add(p.hoverPath.substring(AssetProtocol.HASH_PREFIX.length()));
+            addAsset(p.path);
+            addAsset(p.hoverPath);
         }
         if (interactive) readInteractions(in);
+        paint = UiTree.read(this, nested ? in : null);
+        if (nested) UiTree.measure(this);
         if (in.isReadable()) throw new IllegalArgumentException("Trailing UI data");
         move(0);
+    }
+
+    void addAsset(String path) {
+        if (path.startsWith(AssetProtocol.HASH_PREFIX)) assets.add(path.substring(AssetProtocol.HASH_PREFIX.length()));
     }
 
     private void readInteractions(PacketBuffer in) {
@@ -134,6 +144,7 @@ final class UiLayout {
         checkTab(next);
         if (next == tab) return;
         tab = next;
+        if (nested) UiTree.measure(this);
         tabStart = ticks;
         if (hovered != null && !visible(hovered)) hover(null, 0);
         move(ticks);
@@ -169,11 +180,16 @@ final class UiLayout {
         for (int i = 0; i < Math.min(parts.length, prior.parts.length); i++) {
             Part p = parts[i], old = prior.parts[i];
             if (!p.id.equals(old.id)) continue;
+            if (p.scroll != null && old.scroll != null) {
+                p.scroll.horizontal.set(old.scroll.horizontal.offset);
+                p.scroll.vertical.set(old.scroll.vertical.offset);
+            }
             if (p.entity != null && p.entity.sameAs(old.entity)) p.entity = old.entity;
             if (!p.button) continue;
             if (old.hoverTarget != null && old.hoverTarget.source == old) p.preview(old.hoverTarget.textStart);
             if (prior.hovered == old && visible(p)) hover(p, prior.hoverStart);
         }
+        if (nested) UiTree.position(this);
     }
 
     int textTime(Part part) {
@@ -228,6 +244,7 @@ final class UiLayout {
     void move(int time) {
         ticks = time;
         for (Part p : parts) if (visible(p)) move(p, p.tab == 0 ? time : time - tabStart);
+        if (nested) UiTree.position(this);
     }
 
     // 分组滑出通常只有几个 tick, 渲染帧间也要更新位置. 点击检测沿用最后一次绘制的坐标.
@@ -235,19 +252,20 @@ final class UiLayout {
         if (tab == 0) return;
         for (Part p : parts)
             if (p.tab == tab && p.steps.length > 0) move(p, ticks - tabStart + partialTicks);
+        if (nested) UiTree.position(this);
     }
 
     private static void move(Part p, double tick) {
         for (Step step : p.steps) {
             if (tick >= step.start + step.time) {
-                p.x = step.x2;
-                p.y = step.y2;
+                p.x = p.localX = step.x2;
+                p.y = p.localY = step.y2;
                 continue;
             }
             double t = tick <= step.start ? 0 : (tick - step.start) / step.time;
             double n = EasingFunc.apply(t, step.easing, step.args);
-            p.x = (int) Math.round(step.x1 + (step.x2 - step.x1) * n);
-            p.y = (int) Math.round(step.y1 + (step.y2 - step.y1) * n);
+            p.x = p.localX = (int) Math.round(step.x1 + (step.x2 - step.x1) * n);
+            p.y = p.localY = (int) Math.round(step.y1 + (step.y2 - step.y1) * n);
             break;
         }
     }
@@ -278,7 +296,12 @@ final class UiLayout {
 
     static final class Part {
         final String id, text, tip, path, hoverPath, align;
-        int x, y;
+        int x, y, localX, localY;
+        final int targetX, targetY;
+        Part parent;
+        UiTree.Rect clip, childClip;
+        UiTree.Scroll scroll;
+        int minX, minY, maxX, maxY;
         final int width, height, color, hoverColor, textColor, maxString;
         final float scale;
         final boolean shadow, button, input, label, wrap, extended;
@@ -311,15 +334,15 @@ final class UiLayout {
             }
         }
 
-        Part(PacketBuffer in, boolean extended, boolean enhanced) {
+        Part(PacketBuffer in, boolean extended, boolean enhanced, boolean nested) {
             this.extended = extended;
             String type = in.readString(16);
             button = "button".equals(type);
             label = "label".equals(type);
             input = extended && "input".equals(type);
             id = in.readString(64);
-            x = extended ? in.readShort() : in.readUnsignedShort();
-            y = extended ? in.readShort() : in.readUnsignedShort();
+            x = localX = extended ? in.readShort() : in.readUnsignedShort();
+            y = localY = extended ? in.readShort() : in.readUnsignedShort();
             width = in.readUnsignedShort();
             height = in.readUnsignedShort();
             color = in.readInt();
@@ -337,7 +360,7 @@ final class UiLayout {
             maxString = extended ? in.readUnsignedShort() : 0;
             int count = extended ? in.readUnsignedByte() : 0;
             boolean model = enhanced && "entity".equals(type);
-            if ((!input && !model && !type.matches("texture|gif|color|button|label"))
+            if ((!input && !model && !(nested && "container".equals(type)) && !type.matches("texture|gif|color|button|label"))
                     || (input && (maxString < 1 || maxString > 512 || count != 0))
                     || count > 32
                     || width > 16384
@@ -350,11 +373,13 @@ final class UiLayout {
                 throw new IllegalArgumentException("Invalid UI part");
             steps = new Step[count];
             for (int i = 0; i < count; i++) steps[i] = new Step(in);
+            targetX = count == 0 ? x : steps[count - 1].x2;
+            targetY = count == 0 ? y : steps[count - 1].y2;
             if (model) entity = new UiEntity(in);
             if (enhanced && label && in.readBoolean()) typing = new UiTypewriter(in);
         }
 
-        private static String image(String path) {
+        static String image(String path) {
             if (path.isEmpty()
                     || path.matches(AssetProtocol.HASH_PREFIX + "[a-f0-9]{64}")
                     || (!path.contains("..")
@@ -389,16 +414,50 @@ final class UiLayout {
             return x >= left && x < left + width * scale && y >= top && y < top + height * scale;
         }
 
+        UiTree.Bar bar;
+
+        boolean captures(int x, int y) {
+            return hit(x, y) != null || bar != null;
+        }
+
+        boolean wheel(int mouseX, int mouseY, int delta, boolean horizontal) {
+            if (delta == 0 || !nested) return false;
+            Part hit = hit(mouseX, mouseY);
+            boolean inside = false;
+            for (Part p = bar == null ? hit : bar.owner; p != null; p = p.parent) {
+                if (p.scroll == null) continue;
+                UiTree.Scroll scroll = p.scroll;
+                boolean useX = bar == scroll.horizontal || scroll.vertical.min == scroll.vertical.max
+                        || horizontal && scroll.horizontal.min != scroll.horizontal.max;
+                UiTree.Bar axis = useX ? scroll.horizontal : scroll.vertical;
+                if (axis.min == axis.max) continue;
+                inside = true;
+                if (axis.set(axis.offset + (delta < 0 ? scroll.step : -scroll.step))) {
+                    UiTree.position(UiLayout.this);
+                    return true;
+                }
+            }
+            return inside;
+        }
+
         Part hit(int mouseX, int mouseY) {
+            bar = null;
             if (mouseX == Integer.MIN_VALUE || (hud && !extended) || scale <= 0) return null;
             float x = (mouseX - left) / scale, y = (mouseY - top) / scale;
             Part hint = null;
-            for (int i = parts.length - 1; i >= 0; i--) {
-                Part p = parts[i];
-                if (!visible(p)) continue;
+            for (int i = paint.size() - 1; i >= 0; i--) {
+                UiTree.Entry item = paint.get(i);
+                Part p = item.part;
+                if (!visible(p) || p.clip != null && !p.clip.contains(x, y)) continue;
                 if (p.tab != 0 && p.steps.length > 0 && ticks - tabStart < p.steps[0].start) continue;
+                if (item.bar != null) {
+                    if (!item.bar.contains(x, y)) continue;
+                    bar = item.bar;
+                    return null;
+                }
                 if (x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.height) continue;
                 if (p.button || p.input) return p;
+                if (p.scroll != null) return hint == null ? p : hint;
                 if (hint == null && !p.tip.isEmpty()) {
                     if (!hud) return p;
                     hint = p;

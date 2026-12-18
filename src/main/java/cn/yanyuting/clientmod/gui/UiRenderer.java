@@ -7,14 +7,17 @@ import com.netease.mc.pcmod.libs.util.Compat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.client.config.GuiUtils;
 
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -41,31 +44,21 @@ final class UiRenderer {
             GlStateManager.translate(view.left, view.top, 0);
             GlStateManager.scale(view.scale, view.scale, 1);
             Minecraft mc = Minecraft.getMinecraft();
-            for (UiLayout.Part p : ui.parts) {
-                if (!ui.visible(p)) continue;
-                int color = p == hovered ? p.hoverColor : p.color;
-                if (color >>> 24 != 0) Gui.drawRect(p.x, p.y, p.x + p.width, p.y + p.height, color);
-                ResourceLocation image = p == hovered ? PlateTextures.resolve(p.hoverPath, hoverTime) : null;
-                if (image == null && !p.path.isEmpty()) image = PlateTextures.resolve(p.path);
-                if (image != null) {
-                    GlStateManager.color(1, 1, 1, 1);
-                    GlStateManager.enableBlend();
-                    GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-                    mc.getTextureManager().bindTexture(image);
-                    // 仅放大贴图, 不扩大命中区或改变周围组件的布局.
-                    int w = p == hovered ? Math.round(p.width * p.hoverScale) : p.width;
-                    int h = p == hovered ? Math.round(p.height * p.hoverScale) : p.height;
-                    Gui.drawModalRectWithCustomSizedTexture(
-                            p.x + (p.width - w) / 2, p.y + (p.height - h) / 2, 0, 0, w, h, w, h);
-                }
-                if (p.entity != null) p.entity.draw(p, view, mouseX, mouseY);
-                if (p.field != null) {
-                    p.field.drawTextBox();
-                    if (p.error != null) {
-                        int x = p.x + (p.width - mc.fontRenderer.getStringWidth(p.error)) / 2;
-                        mc.fontRenderer.drawString(p.error, x, p.y - mc.fontRenderer.FONT_HEIGHT - 4, 0xFFFF3333);
+            for (UiTree.Entry entry : ui.paint) {
+                UiLayout.Part p = entry.part;
+                if (!ui.visible(p) || entry.bar != null && !entry.bar.shown()) continue;
+                if (p.clip != null && !p.clip.intersects(p)) continue;
+                if (p.clip != null) GL11.glPushAttrib(GL11.GL_SCISSOR_BIT);
+                try {
+                    if (p.clip != null) {
+                        UiTree.Rect r = p.clip;
+                        scissor(mc, view.left + r.left, view.top + r.top, r.right - r.left, r.bottom - r.top);
                     }
-                } else if (!p.displayText.isEmpty()) text(mc.fontRenderer, p, ui.textTime(p));
+                    if (entry.bar != null) drawBar(entry.bar, view.bar == entry.bar);
+                    else drawPart(ui, view, p, hovered, hoverTime, mouseX, mouseY);
+                } finally {
+                    if (p.clip != null) GL11.glPopAttrib();
+                }
             }
             if (tip) {
                 GlStateManager.translate(-view.left, -view.top, 0);
@@ -85,6 +78,86 @@ final class UiRenderer {
             if (!alpha) GlStateManager.disableAlpha();
         }
         return hovered;
+    }
+
+    private static void drawPart(UiLayout ui, UiLayout.View view, UiLayout.Part p,
+                                 UiLayout.Part hovered, long hoverTime, int mouseX, int mouseY) {
+        Minecraft mc = Minecraft.getMinecraft();
+        int color = p == hovered ? p.hoverColor : p.color;
+        if (color >>> 24 != 0) Gui.drawRect(p.x, p.y, p.x + p.width, p.y + p.height, color);
+        ResourceLocation image = p == hovered ? PlateTextures.resolve(p.hoverPath, hoverTime) : null;
+        if (image == null && !p.path.isEmpty()) image = PlateTextures.resolve(p.path);
+        if (image != null) {
+            GlStateManager.color(1, 1, 1, 1);
+            GlStateManager.enableBlend();
+            GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+            mc.getTextureManager().bindTexture(image);
+            // 仅放大贴图, 不扩大命中区或改变周围组件的布局.
+            int w = p == hovered ? Math.round(p.width * p.hoverScale) : p.width;
+            int h = p == hovered ? Math.round(p.height * p.hoverScale) : p.height;
+            Gui.drawModalRectWithCustomSizedTexture(
+                    p.x + (p.width - w) / 2, p.y + (p.height - h) / 2, 0, 0, w, h, w, h);
+        }
+        if (p.entity != null) p.entity.draw(p, view, mouseX, mouseY);
+        if (p.field != null) {
+            GlStateManager.pushMatrix();
+            try {
+                GlStateManager.translate(p.x, p.y, 0);
+                p.field.drawTextBox();
+            } finally {
+                GlStateManager.popMatrix();
+            }
+            if (p.error != null) {
+                int x = p.x + (p.width - mc.fontRenderer.getStringWidth(p.error)) / 2;
+                mc.fontRenderer.drawString(p.error, x, p.y - mc.fontRenderer.FONT_HEIGHT - 4, 0xFFFF3333);
+            }
+        } else if (!p.displayText.isEmpty()) text(mc.fontRenderer, p, ui.textTime(p));
+    }
+
+    private static void drawBar(UiTree.Bar bar, boolean hovered) {
+        UiTree.Scroll s = bar.owner.scroll;
+        int x = bar.x(), y = bar.y(), start = bar.start();
+        boolean h = bar.horizontal;
+        barRect(x, y, h ? bar.length : bar.thickness, h ? bar.thickness : bar.length,
+                s.trackColor, s.track);
+        barRect(h ? x + start : x, h ? y : y + start,
+                h ? bar.thumb : bar.thickness, h ? bar.thickness : bar.thumb,
+                hovered ? s.hover : s.color, s.thumb);
+    }
+
+    private static void barRect(int x, int y, int w, int h, int color, String path) {
+        if (w <= 0 || h <= 0 || color >>> 24 == 0) return;
+        ResourceLocation texture = path.isEmpty() ? null : PlateTextures.resolve(path);
+        if (texture == null) {
+            Gui.drawRect(x, y, x + w, y + h, color);
+            return;
+        }
+        GlStateManager.enableBlend();
+        GlStateManager.blendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
+        GlStateManager.color((color >>> 16 & 255) / 255f, (color >>> 8 & 255) / 255f,
+                (color & 255) / 255f, (color >>> 24) / 255f);
+        Minecraft.getMinecraft().getTextureManager().bindTexture(texture);
+        Gui.drawModalRectWithCustomSizedTexture(x, y, 0, 0, w, h, w, h);
+        GlStateManager.color(1, 1, 1, 1);
+    }
+
+    private static final IntBuffer SCISSOR = BufferUtils.createIntBuffer(16);
+
+    // GL 的原点在左下；叠加实体预览或外部裁剪时只允许缩小已有范围。
+    static void scissor(Minecraft mc, int x, int y, int w, int h) {
+        int scale = new ScaledResolution(mc).getScaleFactor();
+        int left = x * scale, bottom = mc.displayHeight - (y + h) * scale;
+        int right = left + w * scale, top = bottom + h * scale;
+        if (GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)) {
+            SCISSOR.clear();
+            GL11.glGetInteger(GL11.GL_SCISSOR_BOX, SCISSOR);
+            left = Math.max(left, SCISSOR.get(0));
+            bottom = Math.max(bottom, SCISSOR.get(1));
+            right = Math.min(right, SCISSOR.get(0) + SCISSOR.get(2));
+            top = Math.min(top, SCISSOR.get(1) + SCISSOR.get(3));
+        }
+        GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        GL11.glScissor(left, bottom, Math.max(0, right - left), Math.max(0, top - bottom));
     }
 
     /** 等待界面图片时的加载动画: 居中的 "loading.." 与两侧各两块由内向外缩小的方块, 不画遮罩也不打开 GuiScreen. */

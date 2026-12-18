@@ -67,7 +67,7 @@ final class UiStack {
             if (ui.loadingTicks != 0) continue;
             UiLayout.View view = ui.new View(w, h);
             // 普通窗口的空白区域不穿透. HUD 覆盖全屏, 只有实际命中才占用指针.
-            if (ui.modal || !ui.hud && view.contains(x, y) || view.hit(x, y) != null) return ui;
+            if (ui.modal || !ui.hud && view.contains(x, y) || view.captures(x, y)) return ui;
         }
         // 窗外仍可让最上层的实体跟随鼠标.
         return top();
